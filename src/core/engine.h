@@ -40,6 +40,8 @@ public:
     bool initialize(std::string* error);
     void shutdown();
     bool available() const;
+    // إصدار libVLC، أو "" إن لم يُحمَّل.
+    std::string version() const;
 
     // mrl: مسار محلي UTF-8 أو رابط بث. startSeconds للاستكمال.
     bool open(const std::string& mrl, double startSeconds = 0.0);

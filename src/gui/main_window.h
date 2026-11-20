@@ -239,6 +239,7 @@ private:
     void exportShortcutsDoc();
     void exportSettings();
     void importSettings();
+    void exportDiagnostics();
     void handleEnded();
     void savePosition();
     void announce(const std::string& text, const std::string& settingKey = {},

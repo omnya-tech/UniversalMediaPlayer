@@ -291,6 +291,8 @@ void Engine::shutdown() {
 
 bool Engine::available() const { return impl_ && impl_->instance != nullptr; }
 
+std::string Engine::version() const { return available() ? libvlc_get_version() : ""; }
+
 bool Engine::open(const std::string& mrl, double startSeconds) {
     if (!impl_ || !impl_->instance || mrl.empty()) {
         return false;
@@ -724,6 +726,7 @@ bool Engine::isPaused() const { return false; }
 bool Engine::hasMedia() const { return false; }
 void Engine::setVideoWindow(void*) {}
 bool Engine::hasVideoOutput() const { return false; }
+std::string Engine::version() const { return {}; }
 std::vector<Chapter> Engine::chapters() const { return {}; }
 double Engine::position() const { return 0.0; }
 double Engine::length() const { return 0.0; }

@@ -116,6 +116,8 @@ public:
     bool flag(const char* key, bool fallback) const;
     std::string text(const char* key, const std::string& fallback) const;
     long long number(const char* key, long long fallback) const;
+    // القيمة كما في الملف نصًا (للتقرير التشخيصي)، أو "-".
+    std::string rawValue(const char* key) const;
     void setText(const char* key, const std::string& value);
     void setFlag(const char* key, bool value);
     void setNumber(const char* key, long long value);

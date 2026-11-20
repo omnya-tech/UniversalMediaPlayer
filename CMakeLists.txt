@@ -79,6 +79,7 @@ set(UMP_SOURCES
     src/app/ipc.cpp
     src/app/shortcuts.cpp
     src/app/guide.cpp
+    src/app/diagnostics.cpp
     src/core/chapters.cpp
     src/core/equalizer.cpp
     src/core/formats.cpp
@@ -108,7 +109,7 @@ target_link_libraries(UniversalMediaPlayer PRIVATE
     wx::core wx::base wx::html wx::adv wx::aui wx::propgrid wx::richtext wx::xml
     nlohmann_json::nlohmann_json
     ${FFMPEG_LIBRARIES}
-    ws2_32 bcrypt shell32 ole32 oleaut32 uuid
+    ws2_32 bcrypt shell32 ole32 oleaut32 uuid winmm
 )
 
 if(UMP_HAVE_VLC)

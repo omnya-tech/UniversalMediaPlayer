@@ -1,6 +1,8 @@
 #include "gui/main_window.h"
 
 #include <wx/access.h>
+
+#include <shlobj.h>
 #include <wx/dcbuffer.h>
 #include <wx/dirdlg.h>
 #include <wx/display.h>
@@ -28,6 +30,7 @@
 
 #include "app/logging.h"
 #include "app/paths.h"
+#include "app/diagnostics.h"
 #include "app/guide.h"
 #include "app/shortcuts.h"
 #include "core/equalizer.h"
@@ -1284,6 +1287,7 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
     const std::pair<const char*, std::function<void()>> keyboardOnly[] = {
         {"go_to_time", [this] { goToTime(); }},
         {"bookmark_rename", [this] { renameBookmark(); }},
+        {"diagnostics", [this] { exportDiagnostics(); }},
     };
     for (const auto& [id, action] : keyboardOnly) {
         const wxString wanted = wxString::FromAscii(ump::shortcuts::forMenu(id, settings_).c_str());
@@ -3360,6 +3364,42 @@ void MainWindow::importSettings() {
     const bool ok = settings_.importFrom(ump::paths::pathFromUtf8(toUtf8(dialog.GetPath())));
     announce(i18n_.t(ok ? "announce_import_settings_success" : "announce_import_settings_failed"),
              "announce_settings_import_export");
+}
+
+void MainWindow::exportDiagnostics() {
+    // على سطح المكتب مباشرة بلا نافذة حفظ: المستخدم يفعل هذا وهو يواجه مشكلة
+    // أصلًا، ومربع الحفظ احتكاك زائد لمستخدم قارئ الشاشة.
+    const std::string report =
+        ump::diagnostics::buildReport(UMP_VERSION, settings_, engine_.version(), ump::paths::logFile());
+    // شبكة الأمان الأخيرة: لو تسرّب معرّف شخصي لا يُحفظ شيء.
+    if (ump::diagnostics::containsPersonalInformation(report)) {
+        ump::logging::warning("التقرير التشخيصي فيه معلومات شخصية - أُلغي الحفظ");
+        announce(i18n_.t("diagnostics_blocked"), {}, true);
+        return;
+    }
+    std::filesystem::path folder;
+    PWSTR desktop = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktop)) && desktop) {
+        folder = desktop;
+    }
+    CoTaskMemFree(desktop);
+    std::error_code error;
+    if (folder.empty() || !std::filesystem::is_directory(folder, error)) {
+        PWSTR documents = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)) && documents) {
+            folder = documents;
+        }
+        CoTaskMemFree(documents);
+    }
+    const auto target = folder / L"Omnya_Diagnostics.txt";
+    if (!writeUtf8File(target, report, false)) {
+        announce(i18n_.format("diagnostics_failed", {{"error", ump::paths::toUtf8(target.wstring())}}), {}, true);
+        return;
+    }
+    announce(i18n_.format("diagnostics_saved", {{"name", "Omnya_Diagnostics.txt"}}), {}, true);
+    wxMessageBox(wxU8(i18n_.format("diagnostics_saved_details", {{"path", ump::paths::toUtf8(target.wstring())}})),
+                 wxU8(i18n_.t("diagnostics_title")), wxICON_INFORMATION, this);
+    SetFocus();
 }
 
 void MainWindow::showAbout() {

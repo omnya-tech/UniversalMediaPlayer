@@ -211,6 +211,21 @@ void Settings::setNumber(const char* key, long long value) {
     dirty_ = true;
 }
 
+std::string Settings::rawValue(const char* key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = data_.find(key);
+    if (it == data_.end()) {
+        return "-";
+    }
+    if (it->is_string()) {
+        return it->get<std::string>();
+    }
+    if (it->is_boolean()) {
+        return it->get<bool>() ? "True" : "False";  // كما يكتبها بايثون
+    }
+    return it->dump();
+}
+
 long long Settings::number(const char* key, long long fallback) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return intValue(key, fallback);
