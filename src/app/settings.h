@@ -112,6 +112,8 @@ public:
     std::string text(const char* key, const std::string& fallback) const;
     long long number(const char* key, long long fallback) const;
     void setText(const char* key, const std::string& value);
+    void setFlag(const char* key, bool value);
+    void setNumber(const char* key, long long value);
 
     // اختصار غيّره المستخدم من خيارات النسخة البايثون (custom_shortcuts)،
     // أو "" إن لم يغيّره.

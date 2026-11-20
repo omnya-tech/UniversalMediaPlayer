@@ -164,6 +164,18 @@ void Settings::setText(const char* key, const std::string& value) {
     dirty_ = true;
 }
 
+void Settings::setFlag(const char* key, bool value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_[key] = value;
+    dirty_ = true;
+}
+
+void Settings::setNumber(const char* key, long long value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_[key] = value;
+    dirty_ = true;
+}
+
 long long Settings::number(const char* key, long long fallback) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return intValue(key, fallback);

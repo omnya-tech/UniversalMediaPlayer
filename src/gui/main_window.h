@@ -167,6 +167,15 @@ private:
     void rebuildAudioDeviceMenu();
     void selectAudioDevice(const std::string& id, const std::string& name);
     void nextAudioDevice();
+
+    // مؤقت النوم (gui/sleep_timer_mixin.py).
+    void showSleepTimer();
+    void cancelSleepTimer();
+    void onSleepTimerFired();
+    void applySleepTimerAction();
+    void sleepTick();
+    void endSleepFade();
+    void shutdownComputer();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -255,6 +264,14 @@ private:
     std::string jumpBackPath_;
     double jumpBackPosition_ = -1.0;
     std::vector<int> mediaHotKeys_;
+
+    wxTimer sleepTimer_;
+    bool sleepActive_ = false;
+    long long sleepEndMillis_ = 0;
+    bool sleepAtEndOfFile_ = false;
+    std::string sleepActionKey_ = "pause";
+    int sleepActionIndex_ = 0;
+    int sleepFadeFrom_ = -1;  // الصوت قبل الخفض، أو -1
 
     std::vector<ump::Chapter> chapters_;
     std::string chaptersPath_;

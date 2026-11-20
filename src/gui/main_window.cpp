@@ -31,6 +31,7 @@
 #include "core/formats.h"
 #include "gui/equalizer_dialog.h"
 #include "gui/player_icons.h"
+#include "gui/sleep_timer_dialog.h"
 #include "gui/theme.h"
 
 #ifndef UMP_VERSION
@@ -359,7 +360,8 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
       timer_(this),
       holdSeekTimer_(this),
       messageTimer_(this),
-      manualAnnounceTimer_(this) {
+      manualAnnounceTimer_(this),
+      sleepTimer_(this) {
     SetMinSize(wxSize(720, 520));
     SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
     // الواجهة كلها باتجاه اللغة، قبل إنشاء العناصر: الاتجاه يُورَث عند الإنشاء.
@@ -416,6 +418,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
             announce(pendingManualMessage_, pendingManualKey_);
         }
     }, manualAnnounceTimer_.GetId());
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { onSleepTimerFired(); }, sleepTimer_.GetId());
     timer_.Start(kTimerMilliseconds);
 
     registerGlobalMediaKeys();
@@ -846,7 +849,7 @@ void MainWindow::buildMenu() {
                nullptr, wxITEM_CHECK, settings_.flag("enable_editor_hotkeys", true));
     addPending(toolsMenu, t("menu_radio_enabled"), "radio_toggle", wxITEM_CHECK, radioEnabled);
     toolsMenu->AppendSeparator();
-    addPending(toolsMenu, t("menu_sleep_timer"), nullptr);
+    addItem(toolsMenu, t("menu_sleep_timer"), nullptr, [this] { showSleepTimer(); });
     toolsMenu->AppendSeparator();
     addPending(toolsMenu, t("menu_export_settings"), nullptr);
     addPending(toolsMenu, t("menu_import_settings"), nullptr);
@@ -1089,6 +1092,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
         stopServerCallback();
     }
     timer_.Stop();
+    sleepTimer_.Stop();
     stopHoldSeek();
     holdSeekTimer_.Stop();
     messageTimer_.Stop();
@@ -1125,6 +1129,7 @@ void MainWindow::onTimer(wxTimerEvent&) {
         pendingSeek_ = nullptr;
         action();
     }
+    sleepTick();
     updateInfoLabels();
     if (!hasVideo_ && state_ == ump::PlayerState::Playing && engine_.hasVideoOutput()) {
         applyMediaLayout(true);
@@ -1740,6 +1745,14 @@ void MainWindow::handleEnded() {
         return;
     }
     settings_.clearPosition(currentPath_);
+    // مؤقت النوم على «نهاية الملف» يسبق إجراء النهاية العادي: المستخدم طلب
+    // التوقف هنا بالذات، والانتقال للملف التالي يخالف طلبه.
+    if (sleepAtEndOfFile_) {
+        sleepAtEndOfFile_ = false;
+        announce(i18n_.t("announce_sleep_timer_fired"), "announce_sleep_timer");
+        applySleepTimerAction();
+        return;
+    }
     const std::string action = settings_.onPlaybackEndedAction();
     if (action == "next_file" && playlist_.hasNext()) {
         playlist_.next();
@@ -2272,6 +2285,143 @@ void MainWindow::nextAudioDevice() {
     }
     const auto& next = choices[(index + 1) % choices.size()];
     selectAudioDevice(next.first, next.second);
+}
+
+// ---------------------------------------------------------------- مؤقت النوم
+
+namespace {
+constexpr int kSleepFadeSeconds = 60;    // SLEEP_FADE_SECONDS
+constexpr double kSleepFadeFloor = 0.1;  // SLEEP_FADE_FLOOR
+}  // namespace
+
+void MainWindow::showSleepTimer() {
+    const int lastMinutes = static_cast<int>(settings_.number("sleep_timer_last_minutes", 30));
+    int minutes = 0;
+    bool atEnd = false;
+    {
+        SleepTimerDialog dialog(this, i18n_, lastMinutes, sleepActionIndex_,
+                                settings_.flag("sleep_fade", true));
+        const int result = dialog.ShowModal();
+        SetFocus();
+        if (result != wxID_OK) {
+            return;
+        }
+        settings_.setFlag("sleep_fade", dialog.fade());
+        minutes = dialog.minutes();
+        atEnd = dialog.atEndOfFile();
+        sleepActionIndex_ = dialog.actionIndex();
+        sleepActionKey_ = dialog.actionKey();
+    }
+    if (atEnd) {
+        // المؤقت الزمني والإيقاف عند النهاية لا يجتمعان: الأحدث يلغي الأقدم.
+        cancelSleepTimer();
+        sleepAtEndOfFile_ = true;
+        announce(i18n_.t("announce_sleep_at_end_set"), "announce_sleep_timer");
+        return;
+    }
+    if (minutes <= 0) {
+        cancelSleepTimer();
+        return;
+    }
+    settings_.setNumber("sleep_timer_last_minutes", std::max(1, minutes));
+    settings_.save();
+    sleepEndMillis_ = nowMillis() + static_cast<long long>(minutes) * 60 * 1000;
+    sleepActive_ = true;
+    sleepTimerBadge_->Show();
+    headerPanel_->Layout();
+    sleepTimer_.StartOnce(minutes * 60 * 1000);
+    announce(i18n_.format("announce_sleep_timer_set",
+                          {{"duration", i18n_.countPhrase("count_minutes", minutes)}}),
+             "announce_sleep_timer");
+}
+
+void MainWindow::sleepTick() {
+    if (!sleepActive_) {
+        return;
+    }
+    const long long remainingMs = sleepEndMillis_ - nowMillis();
+    const long long remaining = remainingMs / 1000;
+    if (remaining <= 0) {
+        return;  // الحدث نفسه يصل من sleepTimer_
+    }
+    // في الدقيقة الأخيرة يخفت الصوت شيئًا فشيئًا.
+    if (remaining <= kSleepFadeSeconds && settings_.flag("sleep_fade", true)) {
+        if (sleepFadeFrom_ < 0) {
+            sleepFadeFrom_ = volumeSlider_->GetValue();  // شريط الصوت هو المرجع
+        }
+        const double share = std::max(kSleepFadeFloor, remainingMs / 1000.0 / kSleepFadeSeconds);
+        engine_.setVolume(static_cast<int>(std::lround(sleepFadeFrom_ * share)));
+    }
+    const long long h = remaining / 3600;
+    const long long m = (remaining % 3600) / 60;
+    const long long sec = remaining % 60;
+    char buffer[32] = {};
+    if (h > 0) {
+        std::snprintf(buffer, sizeof(buffer), "%02lld:%02lld:%02lld", h, m, sec);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%02lld:%02lld", m, sec);
+    }
+    const wxString badge = wxU8(i18n_.format("sleep_timer_badge", {{"time", buffer}}));
+    if (sleepTimerBadge_->GetLabel() != badge) {
+        sleepTimerBadge_->SetLabel(badge);
+        headerPanel_->Layout();
+    }
+}
+
+void MainWindow::endSleepFade() {
+    // الصوت كما كان: التشغيل التالي لا يبدأ خافتًا.
+    if (sleepFadeFrom_ >= 0) {
+        engine_.setVolume(sleepFadeFrom_);
+        sleepFadeFrom_ = -1;
+    }
+}
+
+void MainWindow::cancelSleepTimer() {
+    endSleepFade();
+    sleepAtEndOfFile_ = false;
+    if (sleepTimer_.IsRunning() || sleepActive_) {
+        sleepTimer_.Stop();
+        sleepActive_ = false;
+        sleepTimerBadge_->Hide();
+        headerPanel_->Layout();
+        announce(i18n_.t("announce_sleep_timer_cancelled"), "announce_sleep_timer");
+    }
+}
+
+void MainWindow::onSleepTimerFired() {
+    sleepActive_ = false;
+    sleepTimerBadge_->Hide();
+    headerPanel_->Layout();
+    announce(i18n_.t("announce_sleep_timer_triggered"), "announce_sleep_timer");
+    applySleepTimerAction();
+    endSleepFade();
+}
+
+void MainWindow::applySleepTimerAction() {
+    if (sleepActionKey_ == "pause") {
+        engine_.pause();
+    } else if (sleepActionKey_ == "close") {
+        Close();
+    } else if (sleepActionKey_ == "shutdown") {
+        shutdownComputer();
+    }
+}
+
+void MainWindow::shutdownComputer() {
+    // مثل النسخة البايثون: إيقاف بعد 30 ثانية (يُلغى بـ shutdown /a).
+    wchar_t command[] = L"shutdown.exe /s /t 30";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                        nullptr, &startup, &process)) {
+        announce(i18n_.format("announce_shutdown_failed",
+                              {{"error", std::to_string(GetLastError())}}));
+        return;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    announce(i18n_.t("announce_shutdown_scheduled"));
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {

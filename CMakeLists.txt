@@ -84,6 +84,7 @@ set(UMP_SOURCES
     src/gui/main_window.cpp
     src/gui/dialogs.cpp
     src/gui/equalizer_dialog.cpp
+    src/gui/sleep_timer_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/accessibility/announcer.cpp
