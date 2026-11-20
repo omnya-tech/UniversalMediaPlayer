@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,12 @@ public:
         std::vector<double> bands;
     };
     void setEqualizer(const std::optional<Equalizer>& equalizer);
+
+    // أجهزة الصوت في ويندوز الآن: (المعرّف، الاسم). "" معرّف جهاز ويندوز
+    // الافتراضي. الجهاز يُطبَّق فورًا ويبقى للملفات التالية.
+    std::vector<std::pair<std::string, std::string>> audioDevices() const;
+    void setAudioDevice(const std::string& id);
+    std::string audioDevice() const;
     // قيم نمط جاهز من libvlc بترتيبه (get_equalizer_preset_values).
     std::optional<Equalizer> presetValues(int index) const;
 

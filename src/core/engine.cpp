@@ -71,6 +71,7 @@ struct Engine::Impl {
     std::atomic<bool> muted{false};
     std::atomic<float> rate{1.0f};
     std::optional<Engine::Equalizer> equalizer;  // تحت apiMutex
+    std::string audioDevice;                     // تحت apiMutex
 
     void applyEqualizerLocked();
 
@@ -358,6 +359,9 @@ bool Engine::open(const std::string& mrl, double startSeconds) {
     libvlc_audio_set_volume(impl_->player, impl_->volume.load());
     libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
     impl_->applyEqualizerLocked();
+    if (!impl_->audioDevice.empty()) {
+        libvlc_audio_output_device_set(impl_->player, nullptr, impl_->audioDevice.c_str());
+    }
 
     impl_->setState(PlayerState::Opening);
     if (libvlc_media_player_play(impl_->player) != 0) {
@@ -598,6 +602,50 @@ std::optional<Engine::Equalizer> Engine::presetValues(int index) const {
     return values;
 }
 
+std::vector<std::pair<std::string, std::string>> Engine::audioDevices() const {
+    std::vector<std::pair<std::string, std::string>> devices;
+    if (!available()) return devices;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    // بلا ملف مفتوح: مشغل مؤقت فقط لمعرفة الأجهزة.
+    libvlc_media_player_t* player = impl_->player;
+    libvlc_media_player_t* temporary = nullptr;
+    if (!player) {
+        temporary = libvlc_media_player_new(impl_->instance);
+        player = temporary;
+    }
+    if (!player) return devices;
+    libvlc_audio_output_device_t* list = libvlc_audio_output_device_enum(player);
+    for (auto* item = list; item; item = item->p_next) {
+        if (item->psz_device && *item->psz_device) {
+            const char* name = item->psz_description && *item->psz_description ? item->psz_description
+                                                                                 : item->psz_device;
+            devices.emplace_back(item->psz_device, name);
+        }
+    }
+    if (list) {
+        libvlc_audio_output_device_list_release(list);
+    }
+    if (temporary) {
+        libvlc_media_player_release(temporary);
+    }
+    return devices;
+}
+
+void Engine::setAudioDevice(const std::string& id) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->audioDevice = id;
+    if (impl_->player && impl_->instance) {
+        libvlc_audio_output_device_set(impl_->player, nullptr, id.c_str());
+    }
+}
+
+std::string Engine::audioDevice() const {
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    return impl_->audioDevice;
+}
+
 void Engine::setRate(double rate) {
     if (!impl_) return;
     const double value = std::clamp(rate, kMinRate, kMaxRate);
@@ -665,6 +713,9 @@ bool Engine::muted() const { return false; }
 void Engine::setMuted(bool) {}
 double Engine::rate() const { return 1.0; }
 void Engine::setRate(double) {}
+std::vector<std::pair<std::string, std::string>> Engine::audioDevices() const { return {}; }
+void Engine::setAudioDevice(const std::string&) {}
+std::string Engine::audioDevice() const { return {}; }
 void Engine::setEqualizer(const std::optional<Equalizer>&) {}
 std::optional<Engine::Equalizer> Engine::presetValues(int) const { return std::nullopt; }
 void Engine::setStateHandler(StateHandler) {}

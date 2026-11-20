@@ -65,6 +65,8 @@ private:
     enum {
         ID_RECENT_FIRST = wxID_HIGHEST + 1,
         ID_RECENT_LAST = ID_RECENT_FIRST + 49,
+        ID_DEVICE_FIRST,
+        ID_DEVICE_LAST = ID_DEVICE_FIRST + 63,
         ID_MENU_FIRST,  // عناصر القوائم تأخذ أرقامًا متتالية من هنا
     };
 
@@ -159,6 +161,12 @@ private:
     void showEqualizer();
     // الاختصار كما يُكتب في الرسائل («Shift + Q»).
     std::string shortcutText(const char* id) const;
+
+    // جهاز الصوت (gui/audio_device_mixin.py).
+    std::vector<std::pair<std::string, std::string>> audioDeviceChoices() const;
+    void rebuildAudioDeviceMenu();
+    void selectAudioDevice(const std::string& id, const std::string& name);
+    void nextAudioDevice();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -216,6 +224,8 @@ private:
     wxStaticText* volumePercentLabel_ = nullptr;
 
     wxMenu* recentMenu_ = nullptr;
+    wxMenu* audioDeviceMenu_ = nullptr;
+    std::vector<std::pair<std::string, std::string>> deviceItems_;
     wxMenuItem* announceItem_ = nullptr;
     std::map<int, std::function<void()>> menuActions_;
     std::vector<wxAcceleratorEntry> accelerators_;

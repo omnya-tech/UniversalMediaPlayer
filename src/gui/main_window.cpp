@@ -420,6 +420,9 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
 
     registerGlobalMediaKeys();
     restoreEqualizer();
+    if (const std::string device = settings_.text("audio_device", ""); !device.empty()) {
+        engine_.setAudioDevice(device);
+    }
     enforceFocuslessBehavior();
     restoreGeometry();
     ump::logging::info("النافذة الرئيسية جاهزة");
@@ -824,10 +827,12 @@ void MainWindow::buildMenu() {
     audioMenu->AppendSeparator();
     // الأجهزة تُملأ عند فتح القائمة في النسخة البايثون؛ هنا عنصر واحد يقول
     // إن الميزة لم تُنقل بعد.
-    auto* deviceMenu = new wxMenu();
-    addPending(deviceMenu, t("menu_audio_device"), nullptr);
-    audioMenu->AppendSubMenu(deviceMenu, wxU8(t("menu_audio_device")));
-    addPending(audioMenu, t("menu_next_audio_device"), "next_audio_device");
+    audioDeviceMenu_ = new wxMenu();
+    audioDeviceMenu_->Append(ID_DEVICE_FIRST, wxU8(t("audio_device_default")), wxEmptyString,
+                             wxITEM_RADIO);
+    audioMenu->AppendSubMenu(audioDeviceMenu_, wxU8(t("menu_audio_device")));
+    addItem(audioMenu, t("menu_next_audio_device"), "next_audio_device",
+            [this] { nextAudioDevice(); });
     menuBar->Append(audioMenu, wxU8(t("menu_audio")));
 
     // ---------------------------------------------------------------- أدوات
@@ -877,6 +882,20 @@ void MainWindow::bindUiEvents() {
     Bind(EVT_UMP_IPC_OPEN, &MainWindow::onIpcOpen, this);
     Bind(wxEVT_MENU, &MainWindow::onMenu, this, ID_MENU_FIRST, ID_MENU_FIRST + 999);
     Bind(wxEVT_MENU, &MainWindow::onRecentFile, this, ID_RECENT_FIRST, ID_RECENT_LAST);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
+        const int index = event.GetId() - ID_DEVICE_FIRST;
+        if (index >= 0 && index < static_cast<int>(deviceItems_.size())) {
+            const auto [id, name] = deviceItems_[static_cast<std::size_t>(index)];
+            selectAudioDevice(id, name);
+        }
+    }, ID_DEVICE_FIRST, ID_DEVICE_LAST);
+    // الأجهزة تتغير والبرنامج يعمل: القائمة تُبنى عند فتحها.
+    Bind(wxEVT_MENU_OPEN, [this](wxMenuEvent& event) {
+        if (event.GetMenu() == audioDeviceMenu_) {
+            rebuildAudioDeviceMenu();
+        }
+        event.Skip();
+    });
 
     Bind(wxEVT_SHOW, [this](wxShowEvent& event) {
         if (event.IsShown() && videoPanel_) {
@@ -2197,6 +2216,62 @@ void MainWindow::showEqualizer() {
     } else {
         applyEqualizerMode(original, false);  // الإلغاء يرجّع ما كان
     }
+}
+
+// ---------------------------------------------------------------- جهاز الصوت
+
+std::vector<std::pair<std::string, std::string>> MainWindow::audioDeviceChoices() const {
+    // الافتراضي أولًا ثم أجهزة ويندوز.
+    std::vector<std::pair<std::string, std::string>> choices{{"", i18n_.t("audio_device_default")}};
+    for (auto& device : engine_.audioDevices()) {
+        choices.push_back(std::move(device));
+    }
+    return choices;
+}
+
+void MainWindow::rebuildAudioDeviceMenu() {
+    while (audioDeviceMenu_->GetMenuItemCount() > 0) {
+        audioDeviceMenu_->Delete(audioDeviceMenu_->FindItemByPosition(0));
+    }
+    deviceItems_ = audioDeviceChoices();
+    const std::string current = engine_.audioDevice();
+    bool known = false;
+    for (const auto& [id, name] : deviceItems_) {
+        known = known || (!id.empty() && id == current);
+    }
+    const int limit = std::min(static_cast<int>(deviceItems_.size()), ID_DEVICE_LAST - ID_DEVICE_FIRST + 1);
+    for (int i = 0; i < limit; ++i) {
+        const auto& [id, name] = deviceItems_[static_cast<std::size_t>(i)];
+        wxMenuItem* item = audioDeviceMenu_->Append(ID_DEVICE_FIRST + i, wxU8(escapeMenuText(name)),
+                                                    wxEmptyString, wxITEM_RADIO);
+        // الجهاز المحفوظ غير موصول: الافتراضي هو العامل.
+        item->Check(id == current || (id.empty() && !known));
+    }
+}
+
+void MainWindow::selectAudioDevice(const std::string& id, const std::string& name) {
+    engine_.setAudioDevice(id);
+    settings_.setText("audio_device", id);
+    settings_.save();
+    announce(i18n_.format("announce_audio_device", {{"name", name}}), {}, true);
+}
+
+void MainWindow::nextAudioDevice() {
+    const auto choices = audioDeviceChoices();
+    if (choices.size() < 2) {
+        announce(i18n_.t("announce_no_audio_devices"), {}, true);
+        return;
+    }
+    const std::string current = engine_.audioDevice();
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        if (choices[i].first == current) {
+            index = i;
+            break;
+        }
+    }
+    const auto& next = choices[(index + 1) % choices.size()];
+    selectAudioDevice(next.first, next.second);
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
