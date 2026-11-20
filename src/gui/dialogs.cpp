@@ -3,14 +3,18 @@
 #include <wx/clipbrd.h>
 #include <wx/dirdlg.h>
 #include <wx/filedlg.h>
+#include <wx/textdlg.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <vector>
 
 #include "app/paths.h"
+#include "app/settings.h"
 #include "core/formats.h"
 
 namespace {
@@ -136,6 +140,177 @@ std::string askForUrl(wxWindow* parent, const ump::I18n& i18n) {
         return dialog.url();
     }
     return {};
+}
+
+// ------------------------------------------------------------------ العلامات
+
+std::string formatClock(double seconds) {
+    const long long total = std::max(0LL, static_cast<long long>(seconds));
+    const long long h = total / 3600;
+    const long long m = (total % 3600) / 60;
+    const long long s = total % 60;
+    char buffer[32] = {};
+    if (h) {
+        std::snprintf(buffer, sizeof(buffer), "%lld:%02lld:%02lld", h, m, s);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%lld:%02lld", m, s);
+    }
+    return buffer;
+}
+
+std::string bookmarkLabel(const ump::I18n& i18n, double at, const std::string& name) {
+    if (!name.empty()) {
+        return i18n.format("bookmarks_item_named", {{"name", name}, {"time", formatClock(at)}});
+    }
+    return i18n.format("bookmarks_item", {{"time", formatClock(at)}});
+}
+
+BookmarksDialog::BookmarksDialog(wxWindow* parent, ump::Settings& settings,
+                                 const ump::I18n& i18n, std::string path, double selectNear,
+                                 Announce announce)
+    : wxDialog(parent, wxID_ANY, wxU8(i18n.t("bookmarks_dialog_title")), wxDefaultPosition,
+               wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+      settings_(settings),
+      i18n_(i18n),
+      path_(std::move(path)),
+      announce_(std::move(announce)) {
+    auto* panel = new wxPanel(this);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    sizer->Add(new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_list_label"))), 0,
+               wxLEFT | wxTOP | wxRIGHT, 10);
+    list_ = new wxListBox(panel, wxID_ANY, wxDefaultPosition, wxSize(460, 240), 0, nullptr,
+                          wxLB_SINGLE);
+    sizer->Add(list_, 1, wxEXPAND | wxALL, 10);
+
+    auto* row = new wxBoxSizer(wxHORIZONTAL);
+    goButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_btn_go")));
+    renameButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_btn_rename")));
+    deleteButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_btn_delete")));
+    auto* closeButton = new wxButton(panel, wxID_CANCEL, wxU8(i18n_.t("btn_close")));
+    for (wxButton* button : {goButton_, renameButton_, deleteButton_, closeButton}) {
+        row->Add(button, 0, wxRIGHT, 6);
+    }
+    sizer->Add(row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    auto* hint = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_hint")));
+    hint->Wrap(460);
+    sizer->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    panel->SetSizer(sizer);
+    auto* outer = new wxBoxSizer(wxVERTICAL);
+    outer->Add(panel, 1, wxEXPAND);
+    SetSizerAndFit(outer);
+    CenterOnParent();
+
+    goButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { go(); });
+    renameButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { rename(); });
+    deleteButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { remove(); });
+    list_->Bind(wxEVT_LISTBOX_DCLICK, [this](wxCommandEvent&) { go(); });
+    Bind(wxEVT_CHAR_HOOK, &BookmarksDialog::onCharHook, this);
+    SetEscapeId(wxID_CANCEL);
+
+    refresh(-1);
+    // المحددة أقرب علامة لما يُسمع الآن
+    if (!entries_.empty()) {
+        std::size_t nearest = 0;
+        for (std::size_t i = 1; i < entries_.size(); ++i) {
+            if (std::abs(entries_[i].first - selectNear) <
+                std::abs(entries_[nearest].first - selectNear)) {
+                nearest = i;
+            }
+        }
+        list_->SetSelection(static_cast<int>(nearest));
+    }
+    list_->SetFocus();
+}
+
+void BookmarksDialog::refresh(int select) {
+    entries_.clear();
+    wxArrayString labels;
+    for (const auto& bookmark : settings_.bookmarks(path_)) {
+        entries_.emplace_back(bookmark.at, bookmark.name);
+        labels.Add(wxU8(bookmarkLabel(i18n_, bookmark.at, bookmark.name)));
+    }
+    list_->Set(labels);
+    list_->SetName(wxU8(i18n_.t("bookmarks_list_label") + " " +
+                        i18n_.countPhrase("count_bookmarks",
+                                          static_cast<long long>(entries_.size()))));
+    if (!entries_.empty() && select >= 0) {
+        list_->SetSelection(std::clamp(select, 0, static_cast<int>(entries_.size()) - 1));
+    }
+    for (wxButton* button : {goButton_, renameButton_, deleteButton_}) {
+        button->Enable(!entries_.empty());
+    }
+}
+
+int BookmarksDialog::selected() const {
+    const int index = list_->GetSelection();
+    return (index >= 0 && index < static_cast<int>(entries_.size())) ? index : -1;
+}
+
+void BookmarksDialog::go() {
+    const int index = selected();
+    if (index < 0) {
+        return;
+    }
+    chosenAt_ = entries_[static_cast<std::size_t>(index)].first;
+    chosenName_ = entries_[static_cast<std::size_t>(index)].second;
+    EndModal(wxID_OK);
+}
+
+void BookmarksDialog::rename() {
+    const int index = selected();
+    if (index < 0) {
+        return;
+    }
+    const auto [at, name] = entries_[static_cast<std::size_t>(index)];
+    wxTextEntryDialog dialog(this,
+                             wxU8(i18n_.format("bookmark_name_prompt", {{"time", formatClock(at)}})),
+                             wxU8(i18n_.t("bookmark_name_title")), wxU8(name));
+    if (dialog.ShowModal() != wxID_OK) {
+        return;
+    }
+    const std::string newName = trim(toUtf8(dialog.GetValue()));
+    settings_.renameBookmark(path_, at, newName);
+    settings_.save();
+    refresh(index);
+    const char* key = newName.empty() ? "announce_bookmark_name_cleared" : "announce_bookmark_named";
+    announce_(i18n_.format(key, {{"name", newName}, {"time", formatClock(at)}}));
+    list_->SetFocus();
+}
+
+void BookmarksDialog::remove() {
+    const int index = selected();
+    if (index < 0) {
+        return;
+    }
+    const auto [at, name] = entries_[static_cast<std::size_t>(index)];
+    settings_.removeBookmark(path_, at);
+    settings_.save();
+    refresh(index);
+    announce_(i18n_.format("bookmarks_deleted", {{"item", bookmarkLabel(i18n_, at, name)}}));
+    if (!entries_.empty()) {
+        list_->SetFocus();
+    } else if (wxWindow* close = FindWindowById(wxID_CANCEL, this)) {
+        close->SetFocus();
+    }
+}
+
+void BookmarksDialog::onCharHook(wxKeyEvent& event) {
+    const int key = event.GetKeyCode();
+    if (FindFocus() == list_) {
+        if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER) {
+            go();
+            return;
+        }
+        if (key == WXK_DELETE || key == WXK_NUMPAD_DELETE) {
+            remove();
+            return;
+        }
+        if (key == WXK_F2) {
+            rename();
+            return;
+        }
+    }
+    event.Skip();
 }
 
 // ------------------------------------------------------------------ القائمة

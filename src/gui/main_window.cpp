@@ -666,7 +666,14 @@ wxMenuItem* MainWindow::addItem(wxMenu* menu, const std::string& label, const ch
     }
     const int id = nextMenuId_++;
     menuActions_[id] = std::move(action);
-    return menu->Append(id, text, wxEmptyString, kind);
+    wxMenuItem* item = menu->Append(id, text, wxEmptyString, kind);
+    // جدول مسرّعات النافذة نفسها، كما في KeyboardMixin._bind_shortcuts: اختصار
+    // القائمة وحده لا يصل والتركيز على النافذة بلا عنصر مركّز.
+    if (wxAcceleratorEntry* accel = item->GetAccel()) {
+        accelerators_.emplace_back(accel->GetFlags(), accel->GetKeyCode(), id);
+        delete accel;
+    }
+    return item;
 }
 
 wxMenuItem* MainWindow::addPending(wxMenu* menu, const std::string& label,
@@ -691,6 +698,7 @@ void MainWindow::notPorted(const std::string& feature) {
 
 void MainWindow::buildMenu() {
     menuActions_.clear();
+    accelerators_.clear();
     nextMenuId_ = ID_MENU_FIRST;
     const auto t = [this](const char* key) { return i18n_.t(key); };
     auto* menuBar = new wxMenuBar();
@@ -761,12 +769,16 @@ void MainWindow::buildMenu() {
             [this] { changeSpeed(engine_.rate() - kSpeedStep); });
     addItem(playbackMenu, t("menu_speed_reset"), "speed_reset", [this] { changeSpeed(1.0); });
     playbackMenu->AppendSeparator();
-    addPending(playbackMenu, t("menu_bookmark_add"), "bookmark_add");
-    addPending(playbackMenu, t("menu_bookmark_next"), "bookmark_next");
-    addPending(playbackMenu, t("menu_bookmark_previous"), "bookmark_previous");
+    addItem(playbackMenu, t("menu_bookmark_add"), "bookmark_add", [this] { addBookmark(); });
+    addItem(playbackMenu, t("menu_bookmark_next"), "bookmark_next",
+            [this] { jumpBookmark(true); });
+    addItem(playbackMenu, t("menu_bookmark_previous"), "bookmark_previous",
+            [this] { jumpBookmark(false); });
     addItem(playbackMenu, t("menu_jump_back"), "jump_back", [this] { jumpBack(); });
-    addPending(playbackMenu, t("menu_bookmarks_list"), "bookmarks_list");
-    addPending(playbackMenu, t("menu_bookmark_clear"), "bookmark_clear");
+    addItem(playbackMenu, t("menu_bookmarks_list"), "bookmarks_list",
+            [this] { showBookmarksList(); });
+    addItem(playbackMenu, t("menu_bookmark_clear"), "bookmark_clear",
+            [this] { clearBookmarks(); });
     playbackMenu->AppendSeparator();
     addPending(playbackMenu, t("menu_chapter_next"), "chapter_next");
     addPending(playbackMenu, t("menu_chapter_previous"), "chapter_previous");
@@ -839,6 +851,8 @@ void MainWindow::buildMenu() {
     wxMenuBar* previous = GetMenuBar();
     SetMenuBar(menuBar);
     delete previous;
+    SetAcceleratorTable(wxAcceleratorTable(static_cast<int>(accelerators_.size()),
+                                           accelerators_.data()));
     rebuildRecentMenu();
 }
 
@@ -942,8 +956,8 @@ void MainWindow::updateInfoLabels() {
         } else if (seekDragging_) {
             position = length * seekSlider_->GetValue() / kSeekSliderRange;
             seeking = true;
-        } else if (nowMillis() - lastSeekMillis_ <= 1000) {
-            position = lastSeekTarget_;  // المحرك لم يلحق القفزة بعد
+        } else if (seekPending_) {
+            position = effectivePosition();  // المحرك لم يلحق القفزة بعد
         }
         if (seeking) {
             current = wxU8("🎯 " + formatTime(position));
@@ -1191,8 +1205,9 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
         return;
     }
 
-    // «الانتقال إلى وقت» بلا عنصر قائمة في النسخة البايثون: اختصاره هنا،
-    // بالتركيبة التي اختارها المستخدم.
+    // اختصارات بلا عنصر قائمة في النسخة البايثون («الانتقال إلى وقت»
+    // و«تسمية علامة»): تُطابق هنا بالتركيبة التي اختارها المستخدم. وCtrl+Alt+B
+    // يُفحص قبل اختصارات القوائم، فلا يأخذه Ctrl+B.
     wxString combo;
     if (ctrl) combo += "Ctrl+";
     if (alt) combo += "Alt+";
@@ -1204,13 +1219,16 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
     } else if (key >= WXK_F1 && key <= WXK_F24) {
         combo += wxString::Format("F%d", key - WXK_F1 + 1);
     }
-    const wxString goToTimeCombo =
-        wxString::FromAscii(ump::shortcuts::current("go_to_time", settings_).c_str());
-    if (!combo.empty() && combo.CmpNoCase(goToTimeCombo) == 0 &&
-        !(ump::shortcuts::isSingleKey(toUtf8(goToTimeCombo)) &&
-          !settings_.singleLetterShortcuts())) {
-        goToTime();
-        return;
+    const std::pair<const char*, std::function<void()>> keyboardOnly[] = {
+        {"go_to_time", [this] { goToTime(); }},
+        {"bookmark_rename", [this] { renameBookmark(); }},
+    };
+    for (const auto& [id, action] : keyboardOnly) {
+        const wxString wanted = wxString::FromAscii(ump::shortcuts::forMenu(id, settings_).c_str());
+        if (!combo.empty() && !wanted.empty() && combo.CmpNoCase(wanted) == 0) {
+            action();
+            return;
+        }
     }
 
     event.Skip();
@@ -1697,6 +1715,28 @@ void MainWindow::handleEnded() {
     }
 }
 
+double MainWindow::effectivePosition() {
+    if (holdingSeek_ && holdTarget_ >= 0) {
+        return holdTarget_;
+    }
+    if (seekPending_) {
+        const double actual = engine_.position();
+        // المحرك لحق القفزة (فرق أقل من 0.4 ثانية)، أو مضت 3 ثوانٍ احتياطًا.
+        if (std::abs(actual - lastSeekTarget_) < 0.4 || nowMillis() - lastSeekMillis_ > 3000) {
+            seekPending_ = false;
+            return actual;
+        }
+        return lastSeekTarget_;
+    }
+    return engine_.position();
+}
+
+void MainWindow::markSeek(double target) {
+    lastSeekTarget_ = target;
+    lastSeekMillis_ = nowMillis();
+    seekPending_ = true;
+}
+
 void MainWindow::performSeek(double target) {
     // بعد النهاية أو الإيقاف التام لا يقبل VLC القفز: يُفتح الملف من الهدف.
     if (state_ == ump::PlayerState::Ended || state_ == ump::PlayerState::Stopped) {
@@ -1705,8 +1745,7 @@ void MainWindow::performSeek(double target) {
     } else {
         engine_.seek(target);
     }
-    lastSeekTarget_ = target;
-    lastSeekMillis_ = nowMillis();
+    markSeek(target);
     updateInfoLabels();
 }
 
@@ -1731,11 +1770,10 @@ void MainWindow::seekRelative(int seconds) {
     }
     // المدة تُقرأ مرة واحدة.
     const double length = engine_.length();
-    const double target = engine_.position() + seconds;
+    const double target = effectivePosition() + seconds;
     const double clamped = length > 0 ? std::clamp(target, 0.0, length) : std::max(0.0, target);
     engine_.seek(clamped);
-    lastSeekTarget_ = clamped;
-    lastSeekMillis_ = nowMillis();
+    markSeek(clamped);
     updateInfoLabels();
     const char* type = std::abs(seconds) <= settings_.seekStep("normal") ? "seconds" : "minutes";
     announceSeek(clamped, type, seconds, true);
@@ -1780,7 +1818,7 @@ void MainWindow::rememberJump() {
     // قبل قفزة بعيدة: الموضع يُحفظ، فيرجع إليه المستخدم إن ضغط بالخطأ.
     if (!currentPath_.empty() && !ump::formats::isStreamUrl(currentPath_)) {
         jumpBackPath_ = currentPath_;
-        jumpBackPosition_ = engine_.position();
+        jumpBackPosition_ = effectivePosition();
     }
 }
 
@@ -1791,9 +1829,138 @@ void MainWindow::jumpBack() {
         return;
     }
     const double target = jumpBackPosition_;
-    jumpBackPosition_ = engine_.position();
+    jumpBackPosition_ = effectivePosition();
     performSeek(target);
     announce(i18n_.format("jump_back_done", {{"time", formatTime(target)}}), {}, true);
+}
+
+// ------------------------------------------------------------------ العلامات
+
+void MainWindow::addBookmark() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const double position = effectivePosition();
+    if (settings_.addBookmark(currentPath_, position)) {
+        settings_.save();
+        announce(i18n_.format("announce_bookmark_added", {{"time", formatTime(position)}}),
+                 "announce_bookmarks");
+    } else {
+        announce(i18n_.t("announce_bookmark_duplicate"), "announce_bookmarks");
+    }
+}
+
+void MainWindow::announceBookmarkJump(double at, const std::string& name, bool force) {
+    // العلامة المسمّاة تُعلَن باسمها، فالمستخدم يعرف أين وصل لا عند أي دقيقة فقط.
+    const char* key = name.empty() ? "announce_bookmark_jumped" : "announce_bookmark_jumped_named";
+    announce(i18n_.format(key, {{"time", formatTime(at)}, {"name", name}}), "announce_bookmarks",
+             force);
+}
+
+void MainWindow::jumpBookmark(bool forward) {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const auto bookmarks = settings_.bookmarks(currentPath_);
+    if (bookmarks.empty()) {
+        announce(i18n_.t("announce_bookmark_none"), "announce_bookmarks");
+        return;
+    }
+    const double current = effectivePosition();
+    constexpr double epsilon = 0.5;
+    // بعد آخر علامة يرجع لأولها، وقبل أولها يذهب لآخرها.
+    const ump::Bookmark* target = forward ? &bookmarks.front() : &bookmarks.back();
+    if (forward) {
+        for (const auto& bookmark : bookmarks) {
+            if (bookmark.at > current + epsilon) {
+                target = &bookmark;
+                break;
+            }
+        }
+    } else {
+        for (auto it = bookmarks.rbegin(); it != bookmarks.rend(); ++it) {
+            if (it->at < current - epsilon) {
+                target = &*it;
+                break;
+            }
+        }
+    }
+    rememberJump();
+    performSeek(target->at);
+    announceBookmarkJump(target->at, target->name, false);
+}
+
+void MainWindow::renameBookmark() {
+    // يسمّي أقرب علامة للموضع الحالي: «علامة عند 42 دقيقة» لا تقول لماذا وُضعت.
+    if (currentPath_.empty()) {
+        return;
+    }
+    const auto bookmarks = settings_.bookmarks(currentPath_);
+    if (bookmarks.empty()) {
+        announce(i18n_.t("announce_no_bookmarks"), {}, true);
+        return;
+    }
+    const double position = effectivePosition();
+    const ump::Bookmark* nearest = &bookmarks.front();
+    for (const auto& bookmark : bookmarks) {
+        if (std::abs(bookmark.at - position) < std::abs(nearest->at - position)) {
+            nearest = &bookmark;
+        }
+    }
+    const double at = nearest->at;
+    wxTextEntryDialog dialog(
+        this, wxU8(i18n_.format("bookmark_name_prompt", {{"time", formatTime(at)}})),
+        wxU8(i18n_.t("bookmark_name_title")), wxU8(nearest->name));
+    const int result = dialog.ShowModal();
+    SetFocus();
+    if (result != wxID_OK) {
+        return;
+    }
+    const std::string name = trimAscii(toUtf8(dialog.GetValue()));
+    if (settings_.renameBookmark(currentPath_, at, name)) {
+        settings_.save();
+        const char* key = name.empty() ? "announce_bookmark_name_cleared" : "announce_bookmark_named";
+        announce(i18n_.format(key, {{"name", name}, {"time", formatTime(at)}}),
+                 "announce_bookmarks");
+    }
+}
+
+void MainWindow::showBookmarksList() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    if (settings_.bookmarks(currentPath_).empty()) {
+        announce(i18n_.t("announce_bookmark_none"), {}, true);
+        return;
+    }
+    bool chosen = false;
+    double at = 0.0;
+    std::string name;
+    {
+        BookmarksDialog dialog(this, settings_, i18n_, currentPath_, effectivePosition(),
+                               [this](const std::string& text) { announce(text, {}, true); });
+        if (dialog.ShowModal() == wxID_OK) {
+            chosen = true;
+            at = dialog.chosenAt();
+            name = dialog.chosenName();
+        }
+    }
+    SetFocus();
+    if (!chosen) {
+        return;
+    }
+    rememberJump();
+    performSeek(at);
+    announceBookmarkJump(at, name, true);
+}
+
+void MainWindow::clearBookmarks() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    settings_.clearBookmarks(currentPath_);
+    settings_.save();
+    announce(i18n_.t("announce_bookmarks_cleared"), "announce_bookmarks");
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
@@ -1843,7 +2010,7 @@ void MainWindow::startHoldSeek(int keyCode, double initialDelta) {
     holdingSeek_ = true;
     holdingKey_ = keyCode;
     seekSpeedMultiplier_ = 1.0;
-    holdTarget_ = engine_.position();
+    holdTarget_ = effectivePosition();
     holdStart_ = holdTarget_;
     // الصوت مكتوم أثناء المسك، ويرجع كما كان عند الإفلات.
     mutedForHold_ = !engine_.muted();
@@ -1861,7 +2028,7 @@ void MainWindow::stepHoldSeek(double baseDelta, bool accelerate) {
         return;
     }
     if (holdTarget_ < 0) {
-        holdTarget_ = engine_.position();
+        holdTarget_ = effectivePosition();
     }
     if (accelerate) {
         seekSpeedMultiplier_ = std::min(60.0, seekSpeedMultiplier_ * 1.25);
@@ -1897,8 +2064,7 @@ void MainWindow::stopHoldSeek() {
         holdTarget_ = -1.0;
         holdStart_ = -1.0;
         engine_.seek(target);
-        lastSeekTarget_ = target;
-        lastSeekMillis_ = nowMillis();
+        markSeek(target);
         announceSeek(target, "seconds", jump, hasJump);
     }
     if (mutedForHold_) {

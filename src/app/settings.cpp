@@ -402,6 +402,168 @@ void Settings::setFileSpeed(const std::string& path, double speed) {
     dirty_ = true;
 }
 
+// ------------------------------------------------------------------ العلامات
+
+namespace {
+
+constexpr std::size_t kMaxBookmarksPerFile = 50;  // _MAX_BOOKMARKS_PER_FILE
+
+// موضع العنصر: {"at": ..., "name": ...} أو رقم مجرد (الصيغة القديمة).
+bool bookmarkAt(const nlohmann::ordered_json& item, double* at) {
+    if (item.is_object()) {
+        const auto found = item.find("at");
+        if (found == item.end() || !found->is_number()) {
+            return false;
+        }
+        *at = found->get<double>();
+        return true;
+    }
+    if (item.is_number()) {
+        *at = item.get<double>();
+        return true;
+    }
+    return false;
+}
+
+std::string trimmed(const std::string& text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return {};
+    }
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+}  // namespace
+
+std::vector<Bookmark> Settings::bookmarks(const std::string& path) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<Bookmark> result;
+    const auto all = data_.find("bookmarks");
+    if (all == data_.end() || !all->is_object()) {
+        return result;
+    }
+    const auto points = all->find(path);
+    if (points == all->end() || !points->is_array()) {
+        return result;
+    }
+    for (const auto& item : *points) {
+        Bookmark bookmark;
+        if (!bookmarkAt(item, &bookmark.at)) {
+            continue;
+        }
+        if (item.is_object()) {
+            const auto name = item.find("name");
+            if (name != item.end() && name->is_string()) {
+                bookmark.name = name->get<std::string>();
+            }
+        }
+        result.push_back(std::move(bookmark));
+    }
+    std::stable_sort(result.begin(), result.end(),
+                     [](const Bookmark& a, const Bookmark& b) { return a.at < b.at; });
+    return result;
+}
+
+std::string Settings::bookmarkName(const std::string& path, double seconds) const {
+    for (const auto& bookmark : bookmarks(path)) {
+        if (std::abs(bookmark.at - seconds) < 0.5) {
+            return bookmark.name;
+        }
+    }
+    return {};
+}
+
+bool Settings::addBookmark(const std::string& path, double seconds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& all = data_["bookmarks"];
+    if (!all.is_object()) {
+        all = nlohmann::ordered_json::object();
+    }
+    auto& points = all[path];
+    if (!points.is_array()) {
+        points = nlohmann::ordered_json::array();
+    }
+    for (const auto& item : points) {
+        double at = 0.0;
+        if (bookmarkAt(item, &at) && std::abs(at - seconds) < 0.5) {
+            return false;
+        }
+    }
+    points.push_back({{"at", seconds}, {"name", ""}});
+    std::vector<nlohmann::ordered_json> items(points.begin(), points.end());
+    std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+        double x = 0.0;
+        double y = 0.0;
+        bookmarkAt(a, &x);
+        bookmarkAt(b, &y);
+        return x < y;
+    });
+    if (items.size() > kMaxBookmarksPerFile) {
+        items.erase(items.begin());
+    }
+    points = nlohmann::ordered_json::array();
+    for (auto& item : items) {
+        points.push_back(std::move(item));
+    }
+    dirty_ = true;
+    return true;
+}
+
+bool Settings::renameBookmark(const std::string& path, double seconds, const std::string& name) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto all = data_.find("bookmarks");
+    if (all == data_.end() || !all->is_object()) {
+        return false;
+    }
+    auto points = all->find(path);
+    if (points == all->end() || !points->is_array()) {
+        return false;
+    }
+    for (auto& item : *points) {
+        double at = 0.0;
+        if (bookmarkAt(item, &at) && std::abs(at - seconds) < 0.5) {
+            item = {{"at", at}, {"name", trimmed(name)}};
+            dirty_ = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Settings::removeBookmark(const std::string& path, double seconds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto all = data_.find("bookmarks");
+    if (all == data_.end() || !all->is_object()) {
+        return false;
+    }
+    auto points = all->find(path);
+    if (points == all->end() || !points->is_array()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < points->size(); ++i) {
+        double at = 0.0;
+        if (bookmarkAt((*points)[i], &at) && std::abs(at - seconds) < 0.5) {
+            points->erase(i);
+            if (points->empty()) {
+                all->erase(path);
+            }
+            dirty_ = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Settings::clearBookmarks(const std::string& path) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto all = data_.find("bookmarks");
+    if (all != data_.end() && all->is_object()) {
+        all->erase(path);
+        dirty_ = true;
+    }
+}
+
 std::optional<WindowGeometry> Settings::windowGeometry() const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = data_.find("window_geometry");

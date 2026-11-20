@@ -115,6 +115,10 @@ private:
     void playNext();
     void playPrevious();
     // القفز كما في gui/seeking_mixin.py وgui/keyboard_mixin.py.
+    // الموضع «الفعلي»: هدف آخر قفزة لحد ما المحرك يلحقه
+    // (get_effective_position)، أو هدف مسك السهم.
+    double effectivePosition();
+    void markSeek(double target);
     void performSeek(double target);
     void seekTo(double seconds, bool announce);
     void seekRelative(int seconds);
@@ -123,6 +127,14 @@ private:
     void seekToNearEnd();
     void rememberJump();
     void jumpBack();
+
+    // العلامات (gui/bookmarks_mixin.py).
+    void addBookmark();
+    void jumpBookmark(bool forward);
+    void renameBookmark();
+    void showBookmarksList();
+    void clearBookmarks();
+    void announceBookmarkJump(double at, const std::string& name, bool force);
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -182,6 +194,7 @@ private:
     wxMenu* recentMenu_ = nullptr;
     wxMenuItem* announceItem_ = nullptr;
     std::map<int, std::function<void()>> menuActions_;
+    std::vector<wxAcceleratorEntry> accelerators_;
     int nextMenuId_ = ID_MENU_FIRST;
 
     wxTimer timer_;
@@ -203,6 +216,7 @@ private:
     // آخر قفزة: الوقت يُعرض هدفًا ثانية حتى يلحق المحرك (_last_seek_time).
     double lastSeekTarget_ = 0.0;
     long long lastSeekMillis_ = 0;
+    bool seekPending_ = false;
     std::function<void()> pendingSeek_;
     std::string jumpBackPath_;
     double jumpBackPosition_ = -1.0;

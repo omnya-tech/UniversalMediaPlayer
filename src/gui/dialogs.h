@@ -2,8 +2,11 @@
 
 #include <wx/wx.h>
 
+#include <functional>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "app/i18n.h"
 #include "core/playlist.h"
@@ -44,6 +47,48 @@ std::string askForUrl(wxWindow* parent, const ump::I18n& i18n);
 // يطبّع ما كتبه المستخدم: يشيل المسافات وعلامات التنصيص، ويضيف https://
 // لرابط بلا بروتوكول. مسار الملف المحلي يرجع كما هو. "" إن لم يصلح.
 std::string normalizeStreamUrl(const std::string& text);
+
+namespace ump {
+class Settings;
+}
+
+// قائمة علامات الملف المفتوح (gui/bookmarks_dialog.py): Enter ينتقل إلى
+// المحددة ويغلق النافذة، وF2 يسمّيها، وDelete يحذفها وحدها.
+class BookmarksDialog : public wxDialog {
+public:
+    using Announce = std::function<void(const std::string&)>;
+    BookmarksDialog(wxWindow* parent, ump::Settings& settings, const ump::I18n& i18n,
+                    std::string path, double selectNear, Announce announce);
+    // العلامة المختارة بعد الإغلاق بـ wxID_OK.
+    double chosenAt() const { return chosenAt_; }
+    std::string chosenName() const { return chosenName_; }
+
+private:
+    void refresh(int select);
+    int selected() const;
+    void go();
+    void rename();
+    void remove();
+    void onCharHook(wxKeyEvent& event);
+
+    ump::Settings& settings_;
+    const ump::I18n& i18n_;
+    std::string path_;
+    Announce announce_;
+    wxListBox* list_ = nullptr;
+    wxButton* goButton_ = nullptr;
+    wxButton* renameButton_ = nullptr;
+    wxButton* deleteButton_ = nullptr;
+    std::vector<std::pair<double, std::string>> entries_;
+    double chosenAt_ = 0.0;
+    std::string chosenName_;
+};
+
+// نص العلامة في القوائم والإعلانات: «الاسم عند الوقت» أو «علامة عند الوقت».
+std::string bookmarkLabel(const ump::I18n& i18n, double at, const std::string& name);
+
+// format_time في gui/format_utils.py.
+std::string formatClock(double seconds);
 
 // تحرير قائمة التشغيل الحالية مباشرة، كما في PlaylistDialog: كل عملية تُطبَّق
 // فورًا، والأوامر كلها بلوحة المفاتيح من القائمة نفسها، والأزرار لنفس الأوامر.

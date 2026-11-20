@@ -11,6 +11,12 @@
 
 namespace ump {
 
+// علامة في ملف: الثانية واسم اختياري (bookmarks في الملف المشترك).
+struct Bookmark {
+    double at = 0.0;
+    std::string name;
+};
+
 struct WindowGeometry {
     int width = 0;
     int height = 0;
@@ -74,6 +80,16 @@ public:
     // سرعة كل ملف (file_speeds)، 1.0 إن لم تُحفظ.
     double fileSpeed(const std::string& path) const;
     void setFileSpeed(const std::string& path, double speed);
+
+    // العلامات كما في core/settings_media.py: مرتبة بالوقت، والعلامتان
+    // في نصف ثانية واحدة علامة واحدة، وحد 50 علامة للملف. تُقبل الصيغة
+    // القديمة (أرقام مجردة بلا أسماء).
+    std::vector<Bookmark> bookmarks(const std::string& path) const;
+    std::string bookmarkName(const std::string& path, double seconds) const;
+    bool addBookmark(const std::string& path, double seconds);
+    bool renameBookmark(const std::string& path, double seconds, const std::string& name);
+    bool removeBookmark(const std::string& path, double seconds);
+    void clearBookmarks(const std::string& path);
 
     std::optional<WindowGeometry> windowGeometry() const;
     void setWindowGeometry(const WindowGeometry& geometry);
