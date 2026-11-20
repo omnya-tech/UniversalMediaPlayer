@@ -1,0 +1,220 @@
+#pragma once
+
+#include <wx/wx.h>
+#include <wx/slider.h>
+#include <wx/stattext.h>
+#include <wx/timer.h>
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "accessibility/announcer.h"
+#include "app/i18n.h"
+#include "app/settings.h"
+#include "core/engine.h"
+#include "core/playlist.h"
+#include "gui/dialogs.h"
+
+wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
+wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
+wxDECLARE_EVENT(EVT_UMP_IPC_OPEN, wxThreadEvent);
+
+// النافذة الرئيسية، نسخة من gui/main_window.py في النسخة البايثون: الشريط
+// العلوي، ومساحة الفيديو أو الخلفية، وشريط الوقت والأزرار والصوت، وشريط
+// الحالة بثلاث خانات، والقوائم كلها بترتيبها واختصاراتها. ما لم يُنقل بعد
+// من المزايا يظهر في القوائم ويقول ذلك عند اختياره.
+class MainWindow : public wxFrame, public PlaylistHost {
+public:
+    MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& i18n,
+               ump::Announcer& announcer);
+    ~MainWindow() override;
+
+    // فتح مسار من سطر الأوامر أو من نسخة أخرى: ملف، مجلد، قائمة، أو رابط.
+    void openPath(const std::string& path);
+    void openPaths(const std::vector<std::string>& paths);
+
+    // تُستدعى من خيط خادم الاتصال: تنقل الطلب إلى خيط الواجهة.
+    void postOpenRequest(std::vector<std::string> paths);
+
+    // بعد إنشاء النافذة، تُستدعى من التطبيق لتشغيل آخر ملف إن كان
+    // الاستكمال مفعّلًا.
+    void resumeLastMediaIfEnabled();
+
+    void raiseToFront();
+
+    // يضبطه التطبيق لوقف خادم الاتصال قبل تدمير النافذة، حتى لا تصل
+    // رسالة من نسخة أخرى إلى نافذة مدمّرة.
+    std::function<void()> stopServerCallback;
+
+    // PlaylistHost
+    ump::Playlist& hostPlaylist() override { return playlist_; }
+    ump::I18n& hostI18n() override { return i18n_; }
+    void hostAnnounce(const std::string& text) override { announce(text, {}, true); }
+    std::string hostDisplayName(const std::string& entry) const override;
+    bool hostSavePlaylistAs(wxWindow* parent) override;
+    bool hostOpenPlaylistFile(wxWindow* parent) override;
+
+private:
+    enum {
+        ID_RECENT_FIRST = wxID_HIGHEST + 1,
+        ID_RECENT_LAST = ID_RECENT_FIRST + 49,
+        ID_MENU_FIRST,  // عناصر القوائم تأخذ أرقامًا متتالية من هنا
+    };
+
+    // ------------------------------------------------------------ البناء
+    void buildUi();
+    void buildMenu();
+    void bindUiEvents();
+    void applyTheme();
+    void retintButtonIcons();
+    void enforceFocuslessBehavior();
+    void applyMediaLayout(bool hasVideo);
+    void restoreGeometry();
+    void saveGeometry();
+    void updateWindowTitle();
+    void updateInfoLabels();
+    void updatePlayButton();
+    void rebuildRecentMenu();
+
+    // عنصر قائمة: نصه من مفتاح الترجمة، واختصاره من جدول الاختصارات.
+    wxMenuItem* addItem(wxMenu* menu, const std::string& label, const char* shortcutId,
+                        std::function<void()> action, wxItemKind kind = wxITEM_NORMAL);
+    // عنصر لميزة لم تُنقل بعد: يظهر كما في النسخة البايثون ويقول ذلك.
+    wxMenuItem* addPending(wxMenu* menu, const std::string& label, const char* shortcutId,
+                           wxItemKind kind = wxITEM_NORMAL, bool checked = false);
+    void notPorted(const std::string& feature);
+
+    // ------------------------------------------------------------ الأحداث
+    void onClose(wxCloseEvent& event);
+    void onTimer(wxTimerEvent& event);
+    void onCharHook(wxKeyEvent& event);
+    void onMenu(wxCommandEvent& event);
+    void onRecentFile(wxCommandEvent& event);
+    void onEngineState(wxThreadEvent& event);
+    void onEngineError(wxThreadEvent& event);
+    void onIpcOpen(wxThreadEvent& event);
+    void onSeekThumbTrack(wxScrollEvent& event);
+    void onSeekThumbRelease(wxScrollEvent& event);
+    void onVolumeSlider(wxCommandEvent& event);
+
+    // ------------------------------------------------------------ الأوامر
+    void openFile();
+    void openFolder();
+    void openUrl();
+    void showPlaylistDialog();
+    void savePlaylist();
+    void openFolderPath(const std::string& folder);
+    void openStream(const std::string& url);
+    bool loadPlaylistFile(const std::string& path, bool play);
+    void playCurrent(bool announceFile);
+    void togglePlayPause();
+    void stopPlayback();
+    void playNext();
+    void playPrevious();
+    // القفز كما في gui/seeking_mixin.py وgui/keyboard_mixin.py.
+    void performSeek(double target);
+    void seekTo(double seconds, bool announce);
+    void seekRelative(int seconds);
+    void seekToPercent(int percent);
+    void seekToStart();
+    void seekToNearEnd();
+    void rememberJump();
+    void jumpBack();
+    // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
+    bool deferUntilDurationKnown(std::function<void()> action);
+    void announceSeek(double position, const char* seekType, double jumpSeconds,
+                      bool hasJump);
+    void startHoldSeek(int keyCode, double initialDelta);
+    void stepHoldSeek(double baseDelta, bool accelerate);
+    void stopHoldSeek();
+    void onHoldSeekTimer(wxTimerEvent& event);
+    void onKeyUp(wxKeyEvent& event);
+    void registerGlobalMediaKeys();
+    void unregisterGlobalMediaKeys();
+    void onGlobalHotKey(wxKeyEvent& event);
+    void announceDebounced(const std::string& message, const std::string& settingKey);
+    void changeVolume(int delta);
+    void toggleMute();
+    void changeSpeed(double target);
+    void goToTime();
+    void announceTimeStatus();
+    void announceRemaining();
+    void announceDuration();
+    void toggleAnnouncements();
+    void toggleFullScreen();
+    void showAbout();
+    void handleEnded();
+    void savePosition();
+    void announce(const std::string& text, const std::string& settingKey = {},
+                  bool force = false);
+    void showMessage(const std::string& text);
+
+    ump::Engine& engine_;
+    ump::Settings& settings_;
+    ump::I18n& i18n_;
+    ump::Announcer& announcer_;
+    ump::Playlist playlist_;
+
+    wxPanel* mainPanel_ = nullptr;
+    wxPanel* headerPanel_ = nullptr;
+    wxStaticText* fileLabel_ = nullptr;
+    wxStaticText* mediaInfoLabel_ = nullptr;
+    wxStaticText* sleepTimerBadge_ = nullptr;
+    wxPanel* videoPanel_ = nullptr;
+    wxPanel* audioSpacerPanel_ = nullptr;
+    wxPanel* controlsPanel_ = nullptr;
+    wxStaticText* timeCurrentLabel_ = nullptr;
+    wxStaticText* timeRemainingTotalLabel_ = nullptr;
+    wxSlider* seekSlider_ = nullptr;
+    wxButton* stopButton_ = nullptr;
+    wxButton* previousButton_ = nullptr;
+    wxButton* seekBackwardButton_ = nullptr;
+    wxButton* playPauseButton_ = nullptr;
+    wxButton* seekForwardButton_ = nullptr;
+    wxButton* nextButton_ = nullptr;
+    wxStaticText* volumeLabel_ = nullptr;
+    wxSlider* volumeSlider_ = nullptr;
+    wxStaticText* volumePercentLabel_ = nullptr;
+
+    wxMenu* recentMenu_ = nullptr;
+    wxMenuItem* announceItem_ = nullptr;
+    std::map<int, std::function<void()>> menuActions_;
+    int nextMenuId_ = ID_MENU_FIRST;
+
+    wxTimer timer_;
+    wxTimer holdSeekTimer_;
+    wxTimer messageTimer_;
+    wxTimer manualAnnounceTimer_;
+    std::string pendingManualMessage_;
+    std::string pendingManualKey_;
+    bool hasPendingManual_ = false;
+
+    // مسك السهم: الهدف يتقدم مع المسك، والقفز الفعلي عند الإفلات.
+    int holdingKey_ = 0;
+    bool holdingSeek_ = false;
+    double holdTarget_ = -1.0;
+    double holdStart_ = -1.0;
+    double seekSpeedMultiplier_ = 1.0;
+    bool mutedForHold_ = false;
+
+    // آخر قفزة: الوقت يُعرض هدفًا ثانية حتى يلحق المحرك (_last_seek_time).
+    double lastSeekTarget_ = 0.0;
+    long long lastSeekMillis_ = 0;
+    std::function<void()> pendingSeek_;
+    std::string jumpBackPath_;
+    double jumpBackPosition_ = -1.0;
+    std::vector<int> mediaHotKeys_;
+
+    double iconScale_ = 1.0;
+    std::string currentPath_;
+    std::string currentFormat_;
+    bool hasVideo_ = false;
+    bool seekDragging_ = false;
+    std::atomic<bool> closing_{false};
+    int lastAnnouncedVolume_ = -100;
+    int saveTicks_ = 0;
+    ump::PlayerState state_ = ump::PlayerState::Idle;
+};

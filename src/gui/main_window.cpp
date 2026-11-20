@@ -1,0 +1,2118 @@
+#include "gui/main_window.h"
+
+#include <wx/access.h>
+#include <wx/dcbuffer.h>
+#include <wx/dirdlg.h>
+#include <wx/display.h>
+#include <wx/filedlg.h>
+#include <wx/image.h>
+#include <wx/msgdlg.h>
+#include <wx/textdlg.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "app/logging.h"
+#include "app/paths.h"
+#include "app/shortcuts.h"
+#include "core/formats.h"
+#include "gui/player_icons.h"
+#include "gui/theme.h"
+
+#ifndef UMP_VERSION
+#define UMP_VERSION "0.1.0"
+#endif
+
+wxDEFINE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
+wxDEFINE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
+wxDEFINE_EVENT(EVT_UMP_IPC_OPEN, wxThreadEvent);
+
+namespace {
+
+constexpr int kSeekSliderRange = 1000;
+constexpr double kSpeedStep = 0.25;   // _change_speed(0.25)
+constexpr int kTimerMilliseconds = 150;  // _ui_timer.Start(150)
+constexpr int kSaveEveryTicks = 200;     // AUTOSAVE_TICKS
+constexpr int kMaxVolume = 100;          // MAX_VOLUME
+constexpr int kIconSize = 18;
+
+wxString wxU8(const std::string& text) { return wxString::FromUTF8(text.c_str()); }
+
+std::string toUtf8(const wxString& text) { return std::string(text.ToUTF8().data()); }
+
+std::string trimAscii(const std::string& text) {
+    const auto notSpace = [](unsigned char c) { return !std::isspace(c); };
+    std::string result = text;
+    result.erase(result.begin(), std::find_if(result.begin(), result.end(), notSpace));
+    result.erase(std::find_if(result.rbegin(), result.rend(), notSpace).base(), result.end());
+    return result;
+}
+
+// format_time في gui/format_utils.py.
+std::string formatTime(double seconds) {
+    const long long total = std::max(0LL, static_cast<long long>(seconds));
+    const long long h = total / 3600;
+    const long long m = (total % 3600) / 60;
+    const long long s = total % 60;
+    char buffer[32] = {};
+    if (h) {
+        std::snprintf(buffer, sizeof(buffer), "%lld:%02lld:%02lld", h, m, s);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%lld:%02lld", m, s);
+    }
+    return buffer;
+}
+
+long long nowMillis() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string formatSpeed(double value) {
+    char buffer[32] = {};
+    std::snprintf(buffer, sizeof(buffer), "%g", value);
+    return buffer;
+}
+
+std::string escapeMenuText(const std::string& text) {
+    std::string result;
+    result.reserve(text.size());
+    for (char c : text) {
+        if (c == '&') {
+            result += "&&";
+        } else {
+            result.push_back(c);
+        }
+    }
+    return result;
+}
+
+// اسم الميزة في رسالة «لم تُنقل بعد»: نص العنصر بلا اختصار ولا نقاط.
+std::string featureName(std::string label) {
+    const auto tab = label.find('\t');
+    if (tab != std::string::npos) {
+        label.erase(tab);
+    }
+    while (!label.empty() && (label.back() == '.' || label.back() == ' ')) {
+        label.pop_back();
+    }
+    return label;
+}
+
+// الأرقام العربية الهندية (٠-٩) والفارسية (۰-۹) والفاصلة العربية تُحوَّل إلى
+// مقابلاتها اللاتينية، حتى يكتب المستخدم الوقت بلوحة المفاتيح العربية.
+wxString normalizeDigits(const wxString& input) {
+    wxString result;
+    result.reserve(input.length());
+    for (wxUniChar c : input) {
+        const wxUint32 code = c.GetValue();
+        if (code >= 0x0660 && code <= 0x0669) {
+            result += static_cast<wchar_t>(L'0' + (code - 0x0660));
+        } else if (code >= 0x06F0 && code <= 0x06F9) {
+            result += static_cast<wchar_t>(L'0' + (code - 0x06F0));
+        } else if (code == 0x066B || code == 0x060C) {  // ٫ و،
+            result += L'.';
+        } else if (code == 0x066C) {  // ٬ فاصل الآلاف: يُهمل
+            continue;
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
+
+bool parseTimeText(const wxString& input, double* seconds) {
+    const std::string text = trimAscii(toUtf8(normalizeDigits(input)));
+    if (text.empty()) {
+        return false;
+    }
+    std::vector<std::string> parts;
+    std::string current;
+    for (char c : text) {
+        if (c == ':') {
+            parts.push_back(current);
+            current.clear();
+        } else if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') {
+            current.push_back(c);
+        } else if (c == ',') {
+            current.push_back('.');
+        } else {
+            return false;
+        }
+    }
+    parts.push_back(current);
+    if (parts.empty() || parts.size() > 3) {
+        return false;
+    }
+    double total = 0.0;
+    for (const auto& part : parts) {
+        char* end = nullptr;
+        const double value = std::strtod(part.c_str(), &end);
+        if (part.empty() || end == part.c_str() || *end != '\0' || value < 0) {
+            return false;
+        }
+        total = total * 60.0 + value;
+    }
+    if (seconds) {
+        *seconds = total;
+    }
+    return true;
+}
+
+// يضع & أمام أول حرف غير مستعمل في كل عنصر، فيصل المستخدم إلى أي عنصر
+// بـ Alt وحرف (بالعربية أو الإنجليزية) دون تعارض داخل القائمة الواحدة.
+wxString withMnemonic(const wxString& label, std::set<wxUniChar>* used) {
+    wxString plain = label;
+    wxString accel;
+    const int tab = plain.Find(L'\t');
+    if (tab != wxNOT_FOUND) {
+        accel = plain.Mid(static_cast<size_t>(tab));
+        plain = plain.Left(static_cast<size_t>(tab));
+    }
+    if (plain.Find(L'&') != wxNOT_FOUND) {
+        return label;
+    }
+    for (size_t i = 0; i < plain.length(); ++i) {
+        const wxUniChar c = plain[i];
+        if (!wxIsalnum(c)) {
+            continue;
+        }
+        const wxUniChar key = wxTolower(c);
+        if (used->count(key)) {
+            continue;
+        }
+        used->insert(key);
+        return plain.Left(i) + L"&" + plain.Mid(i) + accel;
+    }
+    return label;
+}
+
+void assignMnemonics(wxMenu* menu) {
+    std::set<wxUniChar> used;
+    for (wxMenuItem* item : menu->GetMenuItems()) {
+        if (item->IsSeparator()) {
+            continue;
+        }
+        item->SetItemLabel(withMnemonic(item->GetItemLabel(), &used));
+        if (wxMenu* sub = item->GetSubMenu(); sub && sub->GetMenuItemCount() > 1) {
+            assignMnemonics(sub);
+        }
+    }
+}
+
+void assignMnemonics(wxMenuBar* menuBar) {
+    std::set<wxUniChar> used;
+    for (size_t i = 0; i < menuBar->GetMenuCount(); ++i) {
+        menuBar->SetMenuLabel(i, withMnemonic(menuBar->GetMenuLabel(i), &used));
+        assignMnemonics(menuBar->GetMenu(i));
+    }
+}
+
+// عناصر تُرسم ولا تأخذ التركيز (FocuslessPanel/Button/Slider): التركيز يبقى
+// على النافذة نفسها فتصل كل الاختصارات إلى المشغل، والمسافة والأسهم لا
+// يبلعها زر أو منزلق.
+class FocuslessPanel : public wxPanel {
+public:
+    using wxPanel::wxPanel;
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+};
+
+class FocuslessButton : public wxButton {
+public:
+    using wxButton::wxButton;
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+};
+
+class FocuslessSlider : public wxSlider {
+public:
+    using wxSlider::wxSlider;
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+};
+
+// مساحة الصوت: خلفية البرنامج (resources/background.jpg) مكبّرة على المساحة،
+// كما في AudioSpacerPanel.
+class AudioSpacerPanel : public FocuslessPanel {
+public:
+    explicit AudioSpacerPanel(wxWindow* parent)
+        : FocuslessPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                         wxFULL_REPAINT_ON_RESIZE | wxNO_BORDER) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &AudioSpacerPanel::onPaint, this);
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+            Refresh();
+            event.Skip();
+        });
+    }
+
+private:
+    void onPaint(wxPaintEvent&) {
+        wxAutoBufferedPaintDC dc(this);
+        dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+        dc.Clear();
+        if (!loaded_) {
+            loaded_ = true;
+            load();
+        }
+        const wxSize size = GetClientSize();
+        if (!image_.IsOk() || size.x <= 0 || size.y <= 0) {
+            return;
+        }
+        if (scaled_.GetSize() != size) {
+            scaled_ = wxBitmap(image_.Scale(size.x, size.y, wxIMAGE_QUALITY_HIGH));
+        }
+        dc.DrawBitmap(scaled_, 0, 0, true);
+    }
+
+    void load() {
+        wxInitAllImageHandlers();
+        const auto exe = ump::paths::exeDir();
+        const std::filesystem::path candidates[] = {
+            exe / L"resources" / L"background.png", exe / L"resources" / L"background.jpg",
+            exe / L"background.png", ump::paths::appDataDir() / L"background.png",
+        };
+        for (const auto& path : candidates) {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(path, error)) {
+                wxLogNull quiet;
+                if (image_.LoadFile(path.wstring(), wxBITMAP_TYPE_ANY) && image_.IsOk()) {
+                    return;
+                }
+            }
+        }
+    }
+
+    bool loaded_ = false;
+    wxImage image_;
+    wxBitmap scaled_;
+};
+
+#if wxUSE_ACCESSIBILITY
+// شريط الموضع يعرض لقارئ الشاشة الوقت ("1:23 / 45:00") بدل رقم من 0 إلى 1000.
+class SeekSliderAccessible : public wxAccessible {
+public:
+    using TextProvider = std::function<wxString()>;
+    SeekSliderAccessible(wxWindow* window, TextProvider provider)
+        : wxAccessible(window), provider_(std::move(provider)) {}
+
+    wxAccStatus GetValue(int childId, wxString* value) override {
+        if (childId != wxACC_SELF || !provider_) {
+            return wxACC_NOT_IMPLEMENTED;
+        }
+        *value = provider_();
+        return wxACC_OK;
+    }
+
+private:
+    TextProvider provider_;
+};
+#endif
+
+const char* stateKey(ump::PlayerState state) {
+    switch (state) {
+        case ump::PlayerState::Opening:
+        case ump::PlayerState::Buffering:
+            return "state_loading";
+        case ump::PlayerState::Playing:
+            return "state_playing";
+        case ump::PlayerState::Paused:
+            return "state_paused";
+        case ump::PlayerState::Ended:
+            return "state_ended";
+        case ump::PlayerState::Error:
+            return "status_error_open";
+        case ump::PlayerState::Stopped:
+        case ump::PlayerState::Idle:
+        default:
+            return "state_stopped";
+    }
+}
+
+}  // namespace
+
+// ====================================================================== البناء
+
+MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& i18n,
+                       ump::Announcer& announcer)
+    : wxFrame(nullptr, wxID_ANY, "", wxDefaultPosition, wxSize(880, 640)),
+      engine_(engine),
+      settings_(settings),
+      i18n_(i18n),
+      announcer_(announcer),
+      timer_(this),
+      holdSeekTimer_(this),
+      messageTimer_(this),
+      manualAnnounceTimer_(this) {
+    SetMinSize(wxSize(720, 520));
+    SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
+    // الواجهة كلها باتجاه اللغة، قبل إنشاء العناصر: الاتجاه يُورَث عند الإنشاء.
+    SetLayoutDirection(i18n_.isRightToLeft() ? wxLayout_RightToLeft : wxLayout_LeftToRight);
+
+    buildUi();
+    bindUiEvents();
+    updateWindowTitle();
+    updatePlayButton();
+    updateInfoLabels();
+
+    announcer_.setWindow(reinterpret_cast<void*>(GetHandle()));
+
+#if wxUSE_ACCESSIBILITY
+    seekSlider_->SetAccessible(new SeekSliderAccessible(seekSlider_, [this] {
+        if (currentPath_.empty()) {
+            return wxU8(i18n_.t("label_no_file"));
+        }
+        std::string text = formatTime(engine_.position());
+        if (engine_.length() > 0) {
+            text += " / " + formatTime(engine_.length());
+        }
+        return wxU8(text);
+    }));
+#endif
+
+    engine_.setStateHandler([this](ump::PlayerState state) {
+        auto* event = new wxThreadEvent(EVT_UMP_ENGINE_STATE);
+        event->SetInt(static_cast<int>(state));
+        wxQueueEvent(this, event);
+    });
+    engine_.setErrorHandler([this](const std::string& message) {
+        auto* event = new wxThreadEvent(EVT_UMP_ENGINE_ERROR);
+        event->SetString(wxU8(message));
+        wxQueueEvent(this, event);
+    });
+    engine_.setLengthHandler({});
+    engine_.setMediaHandler({});
+
+    const int volume = std::clamp(settings_.volume(), 0, kMaxVolume);
+    volumeSlider_->SetValue(volume);
+    volumePercentLabel_->SetLabel(wxString::Format("%d%%", volume));
+    engine_.setVolume(volume);
+    lastAnnouncedVolume_ = volume;
+
+    Bind(wxEVT_TIMER, &MainWindow::onTimer, this, timer_.GetId());
+    Bind(wxEVT_TIMER, &MainWindow::onHoldSeekTimer, this, holdSeekTimer_.GetId());
+    // آخر رسالة تبقى ظاهرة 15 ثانية ثم تُمسح (MESSAGE_SHOW_MS).
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { SetStatusText("", 1); }, messageTimer_.GetId());
+    // T وR وE: الضغط المتكرر يُعلَن مرة (_announce_debounced).
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (hasPendingManual_) {
+            hasPendingManual_ = false;
+            announce(pendingManualMessage_, pendingManualKey_);
+        }
+    }, manualAnnounceTimer_.GetId());
+    timer_.Start(kTimerMilliseconds);
+
+    registerGlobalMediaKeys();
+    enforceFocuslessBehavior();
+    restoreGeometry();
+    ump::logging::info("النافذة الرئيسية جاهزة");
+}
+
+MainWindow::~MainWindow() {
+    closing_ = true;
+    timer_.Stop();
+    engine_.setStateHandler({});
+    engine_.setErrorHandler({});
+    engine_.setLengthHandler({});
+    engine_.setMediaHandler({});
+}
+
+void MainWindow::buildUi() {
+    buildMenu();
+
+    mainPanel_ = new FocuslessPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxNO_BORDER);
+    auto* mainSizer = new wxBoxSizer(wxVERTICAL);
+
+    // ---------------------------------------------------------------- الرأس
+    headerPanel_ = new FocuslessPanel(mainPanel_, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                      wxNO_BORDER);
+    auto* headerSizer = new wxBoxSizer(wxVERTICAL);
+    fileLabel_ = new wxStaticText(headerPanel_, wxID_ANY, wxU8(i18n_.t("label_no_file")),
+                                  wxDefaultPosition, wxDefaultSize,
+                                  wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+    fileLabel_->SetFont(wxFontInfo(15).Bold());
+    auto* infoRow = new wxBoxSizer(wxHORIZONTAL);
+    mediaInfoLabel_ = new wxStaticText(headerPanel_, wxID_ANY,
+                                       wxU8(i18n_.t("status_waiting_file")), wxDefaultPosition,
+                                       wxDefaultSize, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+    mediaInfoLabel_->SetFont(wxFontInfo(10));
+    sleepTimerBadge_ = new wxStaticText(headerPanel_, wxID_ANY, "");
+    sleepTimerBadge_->SetFont(wxFontInfo(10).Bold());
+    sleepTimerBadge_->Hide();
+    infoRow->Add(mediaInfoLabel_, 1, wxEXPAND);
+    infoRow->Add(sleepTimerBadge_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    headerSizer->Add(fileLabel_, 0, wxALL | wxEXPAND, 14);
+    headerSizer->Add(infoRow, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 14);
+    headerPanel_->SetSizer(headerSizer);
+    mainSizer->Add(headerPanel_, 0, wxEXPAND);
+
+    // ------------------------------------------------------ الفيديو أو الخلفية
+    videoPanel_ = new FocuslessPanel(mainPanel_, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                     wxFULL_REPAINT_ON_RESIZE | wxNO_BORDER);
+    // الفيديو لا يُقلب مع الواجهة العربية
+    videoPanel_->SetLayoutDirection(wxLayout_LeftToRight);
+    videoPanel_->SetBackgroundColour(*wxBLACK);
+    videoPanel_->SetName(wxU8(i18n_.t("panel_video")));
+    audioSpacerPanel_ = new AudioSpacerPanel(mainPanel_);
+    mainSizer->Add(videoPanel_, 1, wxEXPAND);
+    mainSizer->Add(audioSpacerPanel_, 1, wxEXPAND);
+
+    // ------------------------------------------------------------- التحكم
+    controlsPanel_ = new FocuslessPanel(mainPanel_, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                        wxNO_BORDER);
+    // شريط الوقت وأزرار التشغيل والصوت من اليسار لليمين حتى في الواجهة
+    // العربية، كما في كل المشغلات: الوقت يتقدم يمينًا، و«التالي» على اليمين
+    // بسهمه. (يُضبط قبل إنشاء الأزرار: الاتجاه يُورَث عند الإنشاء)
+    controlsPanel_->SetLayoutDirection(wxLayout_LeftToRight);
+    auto* controlsSizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* timeRow = new wxBoxSizer(wxHORIZONTAL);
+    timeCurrentLabel_ = new wxStaticText(controlsPanel_, wxID_ANY, "00:00");
+    timeCurrentLabel_->SetFont(wxFontInfo(10).Bold());
+    timeRemainingTotalLabel_ = new wxStaticText(controlsPanel_, wxID_ANY, "-00:00 / 00:00");
+    timeRemainingTotalLabel_->SetFont(wxFontInfo(10).Bold());
+    timeRow->Add(timeCurrentLabel_, 0, wxALIGN_BOTTOM | wxLEFT, 16);
+    timeRow->AddStretchSpacer(1);
+    timeRow->Add(timeRemainingTotalLabel_, 0, wxALIGN_BOTTOM | wxRIGHT, 16);
+    controlsSizer->Add(timeRow, 0, wxEXPAND | wxTOP, 14);
+
+    seekSlider_ = new FocuslessSlider(controlsPanel_, wxID_ANY, 0, 0, kSeekSliderRange,
+                                      wxDefaultPosition, wxDefaultSize,
+                                      wxSL_HORIZONTAL | wxSL_AUTOTICKS);
+    seekSlider_->SetTickFreq(kSeekSliderRange / 100);
+    // بارتفاع منزلق النسخة البايثون (34) لا الأصغر الافتراضي هنا.
+    seekSlider_->SetMinSize(wxSize(-1, FromDIP(34)));
+    seekSlider_->SetName(wxU8(i18n_.t("label_seek")));
+    controlsSizer->Add(seekSlider_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+    auto* actionRow = new wxBoxSizer(wxHORIZONTAL);
+    const wxFont buttonFont = wxFontInfo(10).Bold();
+    const wxSize buttonSize(62, 38);
+    iconScale_ = GetContentScaleFactor() > 0 ? GetContentScaleFactor() : 1.0;
+
+    // الأزرار بأيقونات مرسومة بدل رموز اليونيكود، والاسم المنطوق نص صريح
+    // بـ SetName والتلميح.
+    const auto iconButton = [&](const char* nameKey) {
+        auto* button = new FocuslessButton(controlsPanel_, wxID_ANY, "", wxDefaultPosition,
+                                           buttonSize);
+        const wxString name = wxU8(i18n_.t(nameKey));
+        button->SetName(name);
+        button->SetToolTip(name);
+        button->SetFont(buttonFont);
+        return button;
+    };
+    stopButton_ = iconButton("btn_stop");
+    seekBackwardButton_ = iconButton("btn_seek_backward");
+    previousButton_ = iconButton("menu_previous_file");
+    nextButton_ = iconButton("menu_next_file");
+    seekForwardButton_ = iconButton("btn_seek_forward");
+    playPauseButton_ = new FocuslessButton(controlsPanel_, wxID_ANY,
+                                           wxU8(i18n_.t("btn_play")), wxDefaultPosition,
+                                           wxSize(120, 42));
+    playPauseButton_->SetFont(wxFontInfo(11).Bold());
+
+    actionRow->Add(stopButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    actionRow->Add(previousButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    actionRow->Add(seekBackwardButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    actionRow->Add(playPauseButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    actionRow->Add(seekForwardButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    actionRow->Add(nextButton_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    actionRow->AddStretchSpacer(1);
+
+    volumeLabel_ = new wxStaticText(controlsPanel_, wxID_ANY, wxU8(i18n_.t("lbl_volume_icon")));
+    volumeLabel_->SetFont(buttonFont);
+    volumeSlider_ = new FocuslessSlider(controlsPanel_, wxID_ANY, 100, 0, kMaxVolume,
+                                        wxDefaultPosition, wxSize(110, 30),
+                                        wxSL_HORIZONTAL | wxSL_AUTOTICKS);
+    volumeSlider_->SetName(wxU8(i18n_.t("label_volume")));
+    volumePercentLabel_ = new wxStaticText(controlsPanel_, wxID_ANY, "100%");
+    volumePercentLabel_->SetFont(buttonFont);
+    actionRow->Add(volumeLabel_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    actionRow->Add(volumeSlider_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    actionRow->Add(volumePercentLabel_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    controlsSizer->Add(actionRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 16);
+
+    controlsPanel_->SetSizer(controlsSizer);
+    mainSizer->Add(controlsPanel_, 0, wxEXPAND);
+
+    // ثلاث خانات: حالة التشغيل، ثم آخر ما أعلنه البرنامج، ثم ما يعمل الآن.
+    CreateStatusBar(3);
+    const int widths[] = {-1, -3, -2};
+    SetStatusWidths(3, widths);
+    SetStatusText(wxU8(i18n_.t("status_stopped")), 0);
+
+    mainPanel_->SetSizer(mainSizer);
+    auto* frameSizer = new wxBoxSizer(wxVERTICAL);
+    frameSizer->Add(mainPanel_, 1, wxEXPAND);
+    SetSizer(frameSizer);
+
+    videoPanel_->Hide();
+    audioSpacerPanel_->Show();
+    hasVideo_ = false;
+    applyTheme();
+    mainPanel_->Layout();
+    Layout();
+}
+
+void MainWindow::applyTheme() {
+    using theme::colour;
+    mainPanel_->SetBackgroundColour(colour("main_bg"));
+    headerPanel_->SetBackgroundColour(colour("header_bg"));
+    controlsPanel_->SetBackgroundColour(colour("controls_bg"));
+    fileLabel_->SetForegroundColour(colour("header_text"));
+    mediaInfoLabel_->SetForegroundColour(colour("header_secondary"));
+    sleepTimerBadge_->SetForegroundColour(colour("badge"));
+    timeCurrentLabel_->SetForegroundColour(colour("time_text"));
+    timeRemainingTotalLabel_->SetForegroundColour(colour("time_remaining"));
+    volumeLabel_->SetForegroundColour(colour("volume_text"));
+    volumePercentLabel_->SetForegroundColour(colour("volume_text"));
+    for (wxButton* button : {previousButton_, seekBackwardButton_, stopButton_,
+                             seekForwardButton_, nextButton_}) {
+        button->SetBackgroundColour(colour("button_bg"));
+        button->SetForegroundColour(colour("button_fg"));
+    }
+    // زر التشغيل بمظهر ويندوز الأصلي: أزرار ويندوز تتجاهل لون النص، فلو
+    // تلوّنت خلفيته ظهر نصه باهتًا. يتميز بخطه العريض.
+    playPauseButton_->SetBackgroundColour(wxNullColour);
+    playPauseButton_->SetForegroundColour(colour("play_fg"));
+    retintButtonIcons();
+    mainPanel_->Refresh();
+}
+
+void MainWindow::retintButtonIcons() {
+    const auto iconColour = [](wxButton* button) {
+        const wxColour fg = button->GetForegroundColour();
+        return fg.IsOk() ? fg : wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+    };
+    stopButton_->SetBitmap(player_icons::stop(kIconSize, iconScale_, iconColour(stopButton_)));
+    seekBackwardButton_->SetBitmap(
+        player_icons::rewind(kIconSize, iconScale_, iconColour(seekBackwardButton_)));
+    previousButton_->SetBitmap(
+        player_icons::previous(kIconSize, iconScale_, iconColour(previousButton_)));
+    nextButton_->SetBitmap(player_icons::next(kIconSize, iconScale_, iconColour(nextButton_)));
+    seekForwardButton_->SetBitmap(
+        player_icons::forward(kIconSize, iconScale_, iconColour(seekForwardButton_)));
+    updatePlayButton();
+}
+
+void MainWindow::updatePlayButton() {
+    if (!playPauseButton_) {
+        return;
+    }
+    const bool playing = state_ == ump::PlayerState::Playing;
+    const wxString label = wxU8(i18n_.t(playing ? "btn_pause" : "btn_play"));
+    playPauseButton_->SetLabel(label);
+    playPauseButton_->SetName(label);
+    playPauseButton_->SetToolTip(label);
+    wxColour fg = playPauseButton_->GetForegroundColour();
+    if (!fg.IsOk()) {
+        fg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+    }
+    playPauseButton_->SetBitmap(playing ? player_icons::pause(kIconSize, iconScale_, fg)
+                                        : player_icons::play(kIconSize, iconScale_, fg));
+}
+
+void MainWindow::enforceFocuslessBehavior() {
+    // Tab لا يتنقل بين الأزرار: كل وظيفة لها اختصار، والتركيز على زر كان
+    // يبلع المسافة والأسهم بدل أن تصل للمشغل.
+    const auto blockNavigation = [](wxNavigationKeyEvent&) {};
+    for (wxWindow* window : std::initializer_list<wxWindow*>{this, mainPanel_, controlsPanel_,
+                                                             headerPanel_}) {
+        window->Bind(wxEVT_NAVIGATION_KEY, blockNavigation);
+    }
+    const auto returnFocus = [this](wxFocusEvent& event) {
+        event.Skip();
+        CallAfter([this] { SetFocus(); });
+    };
+    for (wxWindow* panel : {controlsPanel_, headerPanel_}) {
+        for (wxWindow* child : panel->GetChildren()) {
+            child->Bind(wxEVT_SET_FOCUS, returnFocus);
+        }
+    }
+}
+
+void MainWindow::applyMediaLayout(bool hasVideo) {
+    if (hasVideo_ == hasVideo && videoPanel_->IsShown() == hasVideo) {
+        return;
+    }
+    hasVideo_ = hasVideo;
+    videoPanel_->Show(hasVideo);
+    audioSpacerPanel_->Show(!hasVideo);
+    engine_.setVideoWindow(reinterpret_cast<void*>(videoPanel_->GetHandle()));
+    mainPanel_->Layout();
+    Layout();
+    Refresh();
+}
+
+wxMenuItem* MainWindow::addItem(wxMenu* menu, const std::string& label, const char* shortcutId,
+                                std::function<void()> action, wxItemKind kind) {
+    wxString text = wxU8(label);
+    if (shortcutId) {
+        const std::string combo = ump::shortcuts::forMenu(shortcutId, settings_);
+        if (!combo.empty()) {
+            text += "\t" + wxString::FromAscii(combo.c_str());
+        }
+    }
+    const int id = nextMenuId_++;
+    menuActions_[id] = std::move(action);
+    return menu->Append(id, text, wxEmptyString, kind);
+}
+
+wxMenuItem* MainWindow::addPending(wxMenu* menu, const std::string& label,
+                                   const char* shortcutId, wxItemKind kind, bool checked) {
+    wxMenuItem* item = addItem(menu, label, shortcutId, {}, kind);
+    if (kind == wxITEM_CHECK) {
+        item->Check(checked);
+    }
+    const std::string feature = featureName(label);
+    menuActions_[item->GetId()] = [this, item, kind, checked, feature] {
+        if (kind == wxITEM_CHECK) {
+            item->Check(checked);  // الحالة الحقيقية لم تتغير
+        }
+        notPorted(feature);
+    };
+    return item;
+}
+
+void MainWindow::notPorted(const std::string& feature) {
+    announce(i18n_.format("cpp_not_ported", {{"feature", feature}}), {}, true);
+}
+
+void MainWindow::buildMenu() {
+    menuActions_.clear();
+    nextMenuId_ = ID_MENU_FIRST;
+    const auto t = [this](const char* key) { return i18n_.t(key); };
+    auto* menuBar = new wxMenuBar();
+
+    // ------------------------------------------------------------------ ملف
+    auto* fileMenu = new wxMenu();
+    addItem(fileMenu, t("menu_open"), "open", [this] { openFile(); });
+    addItem(fileMenu, t("menu_open_folder"), "open_folder", [this] { openFolder(); });
+    addItem(fileMenu, t("menu_open_url"), "open_url", [this] { openUrl(); });
+    fileMenu->AppendSeparator();
+    addItem(fileMenu, t("menu_playlist"), "playlist", [this] { showPlaylistDialog(); });
+    addItem(fileMenu, t("menu_save_playlist"), "save_playlist", [this] { savePlaylist(); });
+    fileMenu->AppendSeparator();
+    recentMenu_ = new wxMenu();
+    fileMenu->AppendSubMenu(recentMenu_, wxU8(t("menu_recent_files")));
+    addPending(fileMenu, t("menu_history"), "history");
+    fileMenu->AppendSeparator();
+    addItem(fileMenu, t("menu_exit"), "exit", [this] { Close(); });
+    menuBar->Append(fileMenu, wxU8(t("menu_file")));
+
+    // --------------------------------------------------------------- الراديو
+    // القائمة تظهر ما دام الراديو يعمل (radio_enabled)، كما في النسخة البايثون.
+    const bool radioEnabled = settings_.flag("radio_enabled", true);
+    if (radioEnabled) {
+        auto* radioMenu = new wxMenu();
+        addPending(radioMenu, t("menu_radio_enabled"), nullptr, wxITEM_CHECK, true);
+        radioMenu->AppendSeparator();
+        addPending(radioMenu, t("menu_radio_directory"), "radio");
+        addPending(radioMenu, t("menu_radio_search"), "radio_search");
+        addPending(radioMenu, t("menu_radio_tracker"), nullptr);
+        addPending(radioMenu, t("menu_radio_settings"), nullptr);
+        addPending(radioMenu, t("menu_radio_stop"), "radio_stop");
+        addPending(radioMenu, t("menu_radio_copy_link"), "radio_copy_link");
+        addPending(radioMenu, t("menu_favorite_next"), "favorite_next");
+        addPending(radioMenu, t("menu_favorite_previous"), "favorite_previous");
+        radioMenu->AppendSeparator();
+        addPending(radioMenu, t("menu_timeshift"), "timeshift");
+        addPending(radioMenu, t("menu_go_live"), nullptr);
+        addPending(radioMenu, t("menu_radio_record"), "radio_record", wxITEM_CHECK, false);
+        addPending(radioMenu, t("menu_radio_recordings"), "radio_recordings");
+        addPending(radioMenu, t("menu_save_past"), "save_past");
+        addPending(radioMenu, t("menu_radio_schedules"), nullptr);
+        radioMenu->AppendSeparator();
+        addPending(radioMenu, t("menu_stream_title"), "stream_title");
+        menuBar->Append(radioMenu, wxU8(t("menu_radio")));
+    }
+
+    // --------------------------------------------------------------- التشغيل
+    auto* playbackMenu = new wxMenu();
+    addItem(playbackMenu, t("btn_play") + "/" + t("btn_pause"), "play_pause",
+            [this] { togglePlayPause(); });
+    addItem(playbackMenu, t("btn_stop"), "stop", [this] { stopPlayback(); });
+    addItem(playbackMenu, t("btn_mute"), "mute", [this] { toggleMute(); });
+    addItem(playbackMenu, t("menu_next_file"), "next_file", [this] { playNext(); });
+    addItem(playbackMenu, t("menu_previous_file"), "previous_file", [this] { playPrevious(); });
+    playbackMenu->AppendSeparator();
+    addItem(playbackMenu, t("menu_toggle_accessibility"), "toggle_announcements",
+            [this] { toggleAnnouncements(); });
+    playbackMenu->AppendSeparator();
+    addItem(playbackMenu, t("menu_announce_remaining"), "remaining",
+            [this] { announceRemaining(); });
+    addItem(playbackMenu, t("menu_announce_duration"), "duration", [this] { announceDuration(); });
+    addItem(playbackMenu, t("menu_time_status"), "time_status", [this] { announceTimeStatus(); });
+    playbackMenu->AppendSeparator();
+    addItem(playbackMenu, t("menu_speed_increase"), "speed_up",
+            [this] { changeSpeed(engine_.rate() + kSpeedStep); });
+    addItem(playbackMenu, t("menu_speed_decrease"), "speed_down",
+            [this] { changeSpeed(engine_.rate() - kSpeedStep); });
+    addItem(playbackMenu, t("menu_speed_reset"), "speed_reset", [this] { changeSpeed(1.0); });
+    playbackMenu->AppendSeparator();
+    addPending(playbackMenu, t("menu_bookmark_add"), "bookmark_add");
+    addPending(playbackMenu, t("menu_bookmark_next"), "bookmark_next");
+    addPending(playbackMenu, t("menu_bookmark_previous"), "bookmark_previous");
+    addItem(playbackMenu, t("menu_jump_back"), "jump_back", [this] { jumpBack(); });
+    addPending(playbackMenu, t("menu_bookmarks_list"), "bookmarks_list");
+    addPending(playbackMenu, t("menu_bookmark_clear"), "bookmark_clear");
+    playbackMenu->AppendSeparator();
+    addPending(playbackMenu, t("menu_chapter_next"), "chapter_next");
+    addPending(playbackMenu, t("menu_chapter_previous"), "chapter_previous");
+    addPending(playbackMenu, t("menu_chapter_current"), "chapter_current");
+    addPending(playbackMenu, t("menu_chapters_list"), "chapters_list");
+    playbackMenu->AppendSeparator();
+    addPending(playbackMenu, t("menu_read_subtitles"), "subtitles_toggle", wxITEM_CHECK,
+               settings_.flag("read_subtitles", true));
+    addPending(playbackMenu, t("menu_repeat_subtitle"), "subtitle_repeat");
+    playbackMenu->AppendSeparator();
+    addPending(playbackMenu, t("menu_loop_start"), "loop_start");
+    addPending(playbackMenu, t("menu_loop_end"), "loop_end");
+    addPending(playbackMenu, t("menu_loop_clear"), "loop_clear");
+    auto* loopCountMenu = new wxMenu();
+    for (int count : {0, 2, 3, 5, 7, 10}) {  // LOOP_COUNTS
+        const std::string label =
+            count == 0 ? t("loop_forever")
+                       : i18n_.format("loop_times", {{"count", std::to_string(count)}});
+        addPending(loopCountMenu, label, nullptr, wxITEM_NORMAL);
+    }
+    playbackMenu->AppendSubMenu(loopCountMenu, wxU8(t("menu_loop_count")));
+    addPending(playbackMenu, t("menu_skip_silence"), "skip_silence", wxITEM_CHECK,
+               settings_.flag("skip_silence", false));
+    addPending(playbackMenu, t("menu_skip_silence_level"), "skip_silence_level");
+    menuBar->Append(playbackMenu, wxU8(t("menu_playback")));
+
+    // ----------------------------------------------------------------- الصوت
+    auto* audioMenu = new wxMenu();
+    addPending(audioMenu, t("menu_equalizer"), "equalizer");
+    addPending(audioMenu, t("menu_equalizer_next"), "equalizer_next");
+    addPending(audioMenu, t("menu_equalizer_previous"), "equalizer_previous");
+    audioMenu->AppendSeparator();
+    // الأجهزة تُملأ عند فتح القائمة في النسخة البايثون؛ هنا عنصر واحد يقول
+    // إن الميزة لم تُنقل بعد.
+    auto* deviceMenu = new wxMenu();
+    addPending(deviceMenu, t("menu_audio_device"), nullptr);
+    audioMenu->AppendSubMenu(deviceMenu, wxU8(t("menu_audio_device")));
+    addPending(audioMenu, t("menu_next_audio_device"), "next_audio_device");
+    menuBar->Append(audioMenu, wxU8(t("menu_audio")));
+
+    // ---------------------------------------------------------------- أدوات
+    auto* toolsMenu = new wxMenu();
+    addPending(toolsMenu, t("menu_options"), "options");
+    toolsMenu->AppendSeparator();
+    addPending(toolsMenu, t("menu_converter"), nullptr);
+    addPending(toolsMenu, t("menu_recorder"), "recorder");
+    addPending(toolsMenu, t("menu_media_editor"), "media_editor");
+    addPending(toolsMenu, i18n_.format("menu_editor_hotkeys", {{"keys", "Ctrl+Alt+Shift+G"}}),
+               nullptr, wxITEM_CHECK, settings_.flag("enable_editor_hotkeys", true));
+    addPending(toolsMenu, t("menu_radio_enabled"), "radio_toggle", wxITEM_CHECK, radioEnabled);
+    toolsMenu->AppendSeparator();
+    addPending(toolsMenu, t("menu_sleep_timer"), nullptr);
+    toolsMenu->AppendSeparator();
+    addPending(toolsMenu, t("menu_export_settings"), nullptr);
+    addPending(toolsMenu, t("menu_import_settings"), nullptr);
+    menuBar->Append(toolsMenu, wxU8(t("menu_tools")));
+
+    // --------------------------------------------------------------- مساعدة
+    auto* helpMenu = new wxMenu();
+    addPending(helpMenu, t("menu_user_guide"), "user_guide");
+    addPending(helpMenu, t("menu_export_shortcuts_doc"), "export_shortcuts");
+    helpMenu->AppendSeparator();
+    addPending(helpMenu, t("menu_check_updates"), nullptr);
+    addItem(helpMenu, t("menu_about"), nullptr, [this] { showAbout(); });
+    menuBar->Append(helpMenu, wxU8(t("menu_help")));
+
+    assignMnemonics(menuBar);
+
+    // SetMenuBar لا يحذف الشريط السابق.
+    wxMenuBar* previous = GetMenuBar();
+    SetMenuBar(menuBar);
+    delete previous;
+    rebuildRecentMenu();
+}
+
+void MainWindow::bindUiEvents() {
+    Bind(wxEVT_CLOSE_WINDOW, &MainWindow::onClose, this);
+    Bind(wxEVT_CHAR_HOOK, &MainWindow::onCharHook, this);
+    Bind(wxEVT_KEY_UP, &MainWindow::onKeyUp, this);
+    Bind(wxEVT_HOTKEY, &MainWindow::onGlobalHotKey, this);
+    Bind(EVT_UMP_ENGINE_STATE, &MainWindow::onEngineState, this);
+    Bind(EVT_UMP_ENGINE_ERROR, &MainWindow::onEngineError, this);
+    Bind(EVT_UMP_IPC_OPEN, &MainWindow::onIpcOpen, this);
+    Bind(wxEVT_MENU, &MainWindow::onMenu, this, ID_MENU_FIRST, ID_MENU_FIRST + 999);
+    Bind(wxEVT_MENU, &MainWindow::onRecentFile, this, ID_RECENT_FIRST, ID_RECENT_LAST);
+
+    Bind(wxEVT_SHOW, [this](wxShowEvent& event) {
+        if (event.IsShown() && videoPanel_) {
+            engine_.setVideoWindow(reinterpret_cast<void*>(videoPanel_->GetHandle()));
+        }
+        event.Skip();
+    });
+
+    stopButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { stopPlayback(); });
+    seekBackwardButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        seekRelative(-settings_.seekStep("normal"));
+    });
+    previousButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { playPrevious(); });
+    playPauseButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { togglePlayPause(); });
+    nextButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { playNext(); });
+    seekForwardButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        seekRelative(settings_.seekStep("normal"));
+    });
+
+    seekSlider_->Bind(wxEVT_SCROLL_THUMBTRACK, &MainWindow::onSeekThumbTrack, this);
+    seekSlider_->Bind(wxEVT_SCROLL_THUMBRELEASE, &MainWindow::onSeekThumbRelease, this);
+    seekSlider_->Bind(wxEVT_SCROLL_CHANGED, &MainWindow::onSeekThumbRelease, this);
+    // الوقت تحت المؤشر تلميحًا، كما في _on_slider_mouse_move.
+    seekSlider_->Bind(wxEVT_MOTION, [this](wxMouseEvent& event) {
+        event.Skip();
+        const double length = engine_.length();
+        if (length <= 0 || seekDragging_) {
+            return;
+        }
+        constexpr int padding = 12;
+        const int width = seekSlider_->GetSize().GetWidth() - 2 * padding;
+        if (width <= 0) {
+            return;
+        }
+        const double ratio = std::clamp(static_cast<double>(event.GetX() - padding) / width, 0.0, 1.0);
+        seekSlider_->SetToolTip(wxU8(formatTime(length * ratio)));
+    });
+    seekSlider_->Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent& event) {
+        event.Skip();
+        seekSlider_->UnsetToolTip();
+    });
+    volumeSlider_->Bind(wxEVT_SLIDER, &MainWindow::onVolumeSlider, this);
+}
+
+void MainWindow::restoreGeometry() {
+    const auto geometry = settings_.windowGeometry();
+    if (geometry) {
+        // الموضع يجب أن يكون على شاشة موجودة، وإلا تُفتح النافذة في المنتصف
+        // بدل أن تضيع خارج المعروض.
+        const wxPoint probe(geometry->x + geometry->width / 2, geometry->y + 20);
+        if (wxDisplay::GetFromPoint(probe) != wxNOT_FOUND) {
+            SetSize(geometry->x, geometry->y, geometry->width, geometry->height);
+            return;
+        }
+    }
+    Centre();
+}
+
+void MainWindow::saveGeometry() {
+    // المصغّرة والمكبّرة وملء الشاشة ليست حجم المستخدم الحقيقي.
+    if (IsIconized() || IsMaximized() || IsFullScreen()) {
+        return;
+    }
+    const wxRect rect = GetRect();
+    settings_.setWindowGeometry({rect.width, rect.height, rect.x, rect.y});
+}
+
+void MainWindow::updateWindowTitle() {
+    const std::string base = i18n_.t("app_title") + " " + UMP_VERSION;
+    if (currentPath_.empty()) {
+        SetTitle(wxU8(base));
+    } else {
+        SetTitle(wxU8(hostDisplayName(currentPath_) + " — " + base));
+    }
+}
+
+void MainWindow::updateInfoLabels() {
+    const double length = engine_.length();
+    wxString current = "00:00";
+    wxString remaining = "-00:00 / 00:00";
+    wxColour currentColour = theme::colour("time_idle");
+    if (!currentPath_.empty() && length > 0) {
+        double position = engine_.position();
+        bool seeking = false;
+        if (holdingSeek_ && holdTarget_ >= 0) {
+            position = holdTarget_;  // مسك السهم: الهدف قبل القفز الفعلي
+            seeking = true;
+        } else if (seekDragging_) {
+            position = length * seekSlider_->GetValue() / kSeekSliderRange;
+            seeking = true;
+        } else if (nowMillis() - lastSeekMillis_ <= 1000) {
+            position = lastSeekTarget_;  // المحرك لم يلحق القفزة بعد
+        }
+        if (seeking) {
+            current = wxU8("🎯 " + formatTime(position));
+            currentColour = theme::colour("seek_target");
+        } else {
+            current = wxU8(formatTime(position));
+            currentColour = theme::colour("time_playing");
+        }
+        remaining = wxU8("-" + formatTime(std::max(0.0, length - position)) + " / " +
+                         formatTime(length));
+        if (!seekDragging_) {
+            seekSlider_->SetValue(static_cast<int>(
+                std::lround(std::clamp(position / length, 0.0, 1.0) * kSeekSliderRange)));
+        }
+    } else if (!seekDragging_) {
+        seekSlider_->SetValue(0);
+    }
+    if (timeCurrentLabel_->GetLabel() != current) {
+        timeCurrentLabel_->SetLabel(current);
+        timeCurrentLabel_->SetForegroundColour(currentColour);
+    }
+    if (timeRemainingTotalLabel_->GetLabel() != remaining) {
+        timeRemainingTotalLabel_->SetLabel(remaining);
+    }
+
+    // «الحالة  |  الصيغة»
+    std::string info = i18n_.t(currentPath_.empty() ? "status_waiting_file" : stateKey(state_));
+    if (!currentPath_.empty()) {
+        info += "  |  " + currentFormat_;
+    }
+    const wxString infoText = wxU8(info);
+    if (mediaInfoLabel_->GetLabel() != infoText) {
+        mediaInfoLabel_->SetLabel(infoText);
+    }
+    controlsPanel_->Layout();
+    headerPanel_->Layout();
+}
+
+void MainWindow::rebuildRecentMenu() {
+    if (!recentMenu_) {
+        return;
+    }
+    while (recentMenu_->GetMenuItemCount() > 0) {
+        recentMenu_->Delete(recentMenu_->FindItemByPosition(0));
+    }
+    const std::vector<std::string> recent = settings_.recentFiles();
+    if (recent.empty()) {
+        auto* item = recentMenu_->Append(ID_RECENT_FIRST, wxU8(i18n_.t("menu_recent_files_empty")));
+        item->Enable(false);
+        return;
+    }
+    const int limit = std::min(settings_.maxRecentFiles(), ID_RECENT_LAST - ID_RECENT_FIRST + 1);
+    int count = 0;
+    for (const auto& path : recent) {
+        if (count >= limit) {
+            break;
+        }
+        // رقم المفتاح (1..9 ثم 0) حرف الوصول للعنصر.
+        std::string prefix;
+        if (count < 10) {
+            prefix = "&" + std::to_string((count + 1) % 10) + "  ";
+        }
+        recentMenu_->Append(ID_RECENT_FIRST + count,
+                            wxU8(prefix + escapeMenuText(hostDisplayName(path))));
+        ++count;
+    }
+}
+
+std::string MainWindow::hostDisplayName(const std::string& entry) const {
+    std::string name = ump::formats::displayName(entry);
+    return name.empty() ? entry : name;
+}
+
+// ===================================================================== الأحداث
+
+void MainWindow::onMenu(wxCommandEvent& event) {
+    const auto found = menuActions_.find(event.GetId());
+    if (found != menuActions_.end() && found->second) {
+        found->second();
+    }
+}
+
+void MainWindow::onRecentFile(wxCommandEvent& event) {
+    const int index = event.GetId() - ID_RECENT_FIRST;
+    const auto recent = settings_.recentFiles();
+    if (index < 0 || index >= static_cast<int>(recent.size())) {
+        return;
+    }
+    openPath(recent[static_cast<std::size_t>(index)]);
+}
+
+void MainWindow::onClose(wxCloseEvent& event) {
+    if (closing_) {
+        event.Skip();
+        return;
+    }
+    closing_ = true;
+    if (stopServerCallback) {
+        stopServerCallback();
+    }
+    timer_.Stop();
+    stopHoldSeek();
+    holdSeekTimer_.Stop();
+    messageTimer_.Stop();
+    manualAnnounceTimer_.Stop();
+    unregisterGlobalMediaKeys();
+    savePosition();
+    saveGeometry();
+    settings_.setVolume(engine_.volume());
+    if (!currentPath_.empty()) {
+        settings_.setLastMedia(currentPath_);
+    }
+    settings_.save();
+
+    engine_.setStateHandler({});
+    engine_.setErrorHandler({});
+    engine_.setLengthHandler({});
+    engine_.setMediaHandler({});
+    engine_.stop();
+    announcer_.cancel();
+    event.Skip();
+}
+
+void MainWindow::onTimer(wxTimerEvent&) {
+    if (closing_) {
+        return;
+    }
+    // احتياط: لو ضاع حدث إفلات السهم (النافذة فقدت التركيز مثلًا).
+    if (holdingSeek_ && !(wxGetKeyState(WXK_RIGHT) || wxGetKeyState(WXK_LEFT))) {
+        stopHoldSeek();
+    }
+    // قفزة مؤجلة لحد ما الملف يجهز (End والأرقام الجانبية).
+    if (pendingSeek_ && engine_.length() > 0 && state_ != ump::PlayerState::Opening) {
+        auto action = std::move(pendingSeek_);
+        pendingSeek_ = nullptr;
+        action();
+    }
+    updateInfoLabels();
+    if (!hasVideo_ && state_ == ump::PlayerState::Playing && engine_.hasVideoOutput()) {
+        applyMediaLayout(true);
+    }
+    if (++saveTicks_ >= kSaveEveryTicks) {
+        saveTicks_ = 0;
+        savePosition();
+        if (settings_.isDirty()) {
+            settings_.save();
+        }
+    }
+}
+
+void MainWindow::onCharHook(wxKeyEvent& event) {
+    if (closing_) {
+        event.Skip();
+        return;
+    }
+    const int key = event.GetKeyCode();
+    const bool ctrl = event.ControlDown();
+    const bool alt = event.AltDown();
+    const bool shift = event.ShiftDown();
+    const bool plain = !ctrl && !alt && !shift;
+
+    // Tab مقفول: التنقل بين الأزرار ممنوع، كما في النسخة البايثون.
+    if (key == WXK_TAB) {
+        return;
+    }
+
+    // المفاتيح الثابتة (core/shortcuts.py: fixed). الباقي اختصارات القوائم.
+    if (key == WXK_F11) {
+        toggleFullScreen();
+        return;
+    }
+    if (key == WXK_ESCAPE && IsFullScreen()) {
+        toggleFullScreen();
+        return;
+    }
+    if (key == WXK_SPACE && plain) {
+        togglePlayPause();
+        return;
+    }
+    if (key == WXK_SPACE && ctrl && !alt && !shift) {
+        stopPlayback();
+        return;
+    }
+    if (key == WXK_LEFT || key == WXK_RIGHT) {
+        // خطوات التقديم من الإعدادات (seek_step_*).
+        const char* kind = "normal";
+        if (ctrl && shift) {
+            kind = "ctrl_shift";
+        } else if (ctrl) {
+            kind = "ctrl";
+        } else if (shift) {
+            kind = "shift";
+        } else if (alt) {
+            kind = "alt";
+        }
+        int delta = settings_.seekStep(kind);
+        if (key == WXK_LEFT) {
+            delta = -delta;
+        }
+        // البث بلا مدة: كل ضغطة قفزة، بلا تقديم متواصل. السهم وحده:
+        // المسك يسرّع التقديم (_start_hold_seek). ومع مفتاح مساعد: قفزة.
+        const bool liveStream = ump::formats::isStreamUrl(currentPath_) && engine_.length() <= 0;
+        if (liveStream || !plain) {
+            seekRelative(delta);
+        } else if (holdingKey_ != key) {
+            holdingKey_ = key;
+            startHoldSeek(key, delta);
+        }
+        return;
+    }
+    if (key == WXK_UP || key == WXK_DOWN) {
+        if (alt && !ctrl) {
+            changeSpeed(engine_.rate() + (key == WXK_UP ? kSpeedStep : -kSpeedStep));
+            return;
+        }
+        changeVolume((ctrl ? 20 : 5) * (key == WXK_UP ? 1 : -1));
+        return;
+    }
+    if (key == WXK_HOME && plain) {
+        seekToStart();
+        return;
+    }
+    if (key == WXK_END && plain) {
+        seekToNearEnd();
+        return;
+    }
+    if (key == WXK_PAGEDOWN && plain) {
+        playNext();
+        return;
+    }
+    if (key == WXK_PAGEUP && plain) {
+        playPrevious();
+        return;
+    }
+    if (key == WXK_NUMPAD0) {
+        if (alt && !ctrl && !shift) {
+            changeSpeed(1.0);
+        } else if (plain) {
+            seekToStart();
+        }
+        return;
+    }
+    if (plain && key >= WXK_NUMPAD1 && key <= WXK_NUMPAD9) {
+        seekToPercent((key - WXK_NUMPAD1 + 1) * 10);
+        return;
+    }
+
+    // «الانتقال إلى وقت» بلا عنصر قائمة في النسخة البايثون: اختصاره هنا،
+    // بالتركيبة التي اختارها المستخدم.
+    wxString combo;
+    if (ctrl) combo += "Ctrl+";
+    if (alt) combo += "Alt+";
+    if (shift) combo += "Shift+";
+    if (key >= 'A' && key <= 'Z') {
+        combo += static_cast<wchar_t>(key);
+    } else if (key >= '0' && key <= '9') {
+        combo += static_cast<wchar_t>(key);
+    } else if (key >= WXK_F1 && key <= WXK_F24) {
+        combo += wxString::Format("F%d", key - WXK_F1 + 1);
+    }
+    const wxString goToTimeCombo =
+        wxString::FromAscii(ump::shortcuts::current("go_to_time", settings_).c_str());
+    if (!combo.empty() && combo.CmpNoCase(goToTimeCombo) == 0 &&
+        !(ump::shortcuts::isSingleKey(toUtf8(goToTimeCombo)) &&
+          !settings_.singleLetterShortcuts())) {
+        goToTime();
+        return;
+    }
+
+    event.Skip();
+}
+
+void MainWindow::onEngineState(wxThreadEvent& event) {
+    if (closing_) {
+        return;
+    }
+    const auto state = static_cast<ump::PlayerState>(event.GetInt());
+    // VLC يرسل «تخزين مؤقت» طوال التشغيل (خاصة بعد كل قفزة): ليس فتحًا
+    // جديدًا، فلا يغيّر الحالة الظاهرة من «قيد التشغيل» أو «متوقف مؤقتًا».
+    if (state == ump::PlayerState::Buffering &&
+        (state_ == ump::PlayerState::Playing || state_ == ump::PlayerState::Paused)) {
+        return;
+    }
+    state_ = state;
+    SetStatusText(wxU8(i18n_.t(stateKey(state))), 0);
+    updatePlayButton();
+    updateInfoLabels();
+    if (state == ump::PlayerState::Playing && !hasVideo_ && engine_.hasVideoOutput()) {
+        applyMediaLayout(true);
+    }
+    if (!currentPath_.empty() &&
+        (state == ump::PlayerState::Playing || state == ump::PlayerState::Paused ||
+         state == ump::PlayerState::Stopped || state == ump::PlayerState::Ended)) {
+        announce(i18n_.t(stateKey(state)), "announce_playback_state");
+    }
+    if (state == ump::PlayerState::Ended) {
+        handleEnded();
+    }
+}
+
+void MainWindow::onEngineError(wxThreadEvent& event) {
+    if (closing_) {
+        return;
+    }
+    const std::string message = toUtf8(event.GetString());
+    if (!message.empty()) {
+        ump::logging::warning("محرك التشغيل: " + message);
+    }
+    state_ = ump::PlayerState::Error;
+    SetStatusText(wxU8(i18n_.t("status_error_open")), 0);
+    updatePlayButton();
+    announce(i18n_.t("status_error_open"), {}, true);
+}
+
+void MainWindow::onIpcOpen(wxThreadEvent& event) {
+    if (closing_) {
+        return;
+    }
+    openPaths(event.GetPayload<std::vector<std::string>>());
+    raiseToFront();
+}
+
+void MainWindow::onSeekThumbTrack(wxScrollEvent&) {
+    seekDragging_ = true;
+    updateInfoLabels();
+}
+
+void MainWindow::onSeekThumbRelease(wxScrollEvent&) {
+    if (!seekDragging_) {
+        return;
+    }
+    seekDragging_ = false;
+    const double length = engine_.length();
+    if (length > 0) {
+        seekTo(length * seekSlider_->GetValue() / kSeekSliderRange, true);
+    }
+}
+
+void MainWindow::onVolumeSlider(wxCommandEvent&) {
+    const int value = volumeSlider_->GetValue();
+    engine_.setVolume(value);
+    settings_.setVolume(value);
+    volumePercentLabel_->SetLabel(wxString::Format("%d%%", value));
+    controlsPanel_->Layout();
+    lastAnnouncedVolume_ = value;
+    announce(i18n_.format("announce_volume", {{"percent", std::to_string(value)}}),
+             "announce_volume_changes");
+}
+
+// ===================================================================== الفتح
+
+void MainWindow::openPath(const std::string& path) {
+    if (path.empty()) {
+        return;
+    }
+    if (ump::formats::isStreamUrl(path)) {
+        openStream(path);
+        return;
+    }
+    const auto fsPath = ump::paths::pathFromUtf8(path);
+    std::error_code error;
+    if (std::filesystem::is_directory(fsPath, error)) {
+        openFolderPath(path);
+        return;
+    }
+    if (!std::filesystem::exists(fsPath, error)) {
+        announce(i18n_.t("file_not_found"), {}, true);
+        return;
+    }
+    if (ump::formats::isPlaylistExtension(ump::formats::extensionOf(path))) {
+        loadPlaylistFile(path, true);
+        return;
+    }
+    playlist_.loadFolderOf(path);
+    playCurrent(true);
+}
+
+void MainWindow::openPaths(const std::vector<std::string>& paths) {
+    if (paths.empty()) {
+        return;
+    }
+    if (paths.size() == 1) {
+        openPath(paths[0]);
+        return;
+    }
+    std::vector<std::string> entries;
+    for (const auto& path : paths) {
+        if (!path.empty() && (ump::formats::isStreamUrl(path) || ump::formats::isMediaFile(path))) {
+            entries.push_back(path);
+        }
+    }
+    if (entries.size() <= 1) {
+        openPath(entries.empty() ? paths[0] : entries[0]);
+        return;
+    }
+    // عدة ملفات: ألبوم بالترتيب بدءًا من أولها.
+    playlist_.setEntries(entries);
+    playCurrent(true);
+}
+
+void MainWindow::postOpenRequest(std::vector<std::string> paths) {
+    if (closing_) {
+        return;
+    }
+    auto* event = new wxThreadEvent(EVT_UMP_IPC_OPEN);
+    event->SetPayload<std::vector<std::string>>(std::move(paths));
+    wxQueueEvent(this, event);
+}
+
+void MainWindow::resumeLastMediaIfEnabled() {
+    if (!settings_.resumeLast() || !playlist_.empty()) {
+        return;
+    }
+    const std::string last = settings_.lastMedia();
+    if (last.empty()) {
+        return;
+    }
+    if (!ump::formats::isStreamUrl(last)) {
+        std::error_code error;
+        if (!std::filesystem::exists(ump::paths::pathFromUtf8(last), error)) {
+            return;
+        }
+    }
+    openPath(last);
+}
+
+void MainWindow::raiseToFront() {
+    if (IsIconized()) {
+        Iconize(false);
+    }
+    Show(true);
+    Raise();
+    SetFocus();
+}
+
+void MainWindow::openFile() {
+    const wxString wildcard =
+        wxU8(i18n_.t("wildcard_media")) +
+        "|*.mp3;*.wav;*.flac;*.m4a;*.m4b;*.aac;*.ogg;*.oga;*.opus;*.wma;*.aiff;*.ape;"
+        "*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.mpg;*.mpeg;*.m4v;*.3gp;*.ts;*.m2ts;"
+        "*.vob;*.ogv;*.rm;*.rmvb;*.asf;*.divx;*.f4v;*.mxf;*.wtv;*.y4m;*.nut;*.m3u;*.m3u8;*.pls|" +
+        wxU8(i18n_.t("wildcard_playlists")) + "|*.m3u;*.m3u8;*.pls|" +
+        wxU8(i18n_.t("wildcard_all")) + "|*.*";
+    std::string title = i18n_.t("menu_open");
+    while (!title.empty() && title.back() == '.') {
+        title.pop_back();
+    }
+    wxFileDialog dialog(this, wxU8(title), "", "", wildcard,
+                        wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
+    if (dialog.ShowModal() != wxID_OK) {
+        SetFocus();
+        return;
+    }
+    wxArrayString chosen;
+    dialog.GetPaths(chosen);
+    std::vector<std::string> paths;
+    for (const auto& path : chosen) {
+        paths.push_back(toUtf8(path));
+    }
+    openPaths(paths);
+    SetFocus();
+}
+
+void MainWindow::openFolder() {
+    std::string title = i18n_.t("menu_open_folder");
+    while (!title.empty() && title.back() == '.') {
+        title.pop_back();
+    }
+    wxDirDialog dialog(this, wxU8(title), "", wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+    if (dialog.ShowModal() == wxID_OK) {
+        openFolderPath(toUtf8(dialog.GetPath()));
+    }
+    SetFocus();
+}
+
+void MainWindow::openUrl() {
+    const std::string url = askForUrl(this, i18n_);
+    SetFocus();
+    if (url.empty()) {
+        return;
+    }
+    if (!ump::formats::isStreamUrl(url)) {
+        openPath(url);  // مسار ملف كُتب في خانة الرابط
+        return;
+    }
+    openStream(url);
+}
+
+void MainWindow::showPlaylistDialog() {
+    int playIndex = -1;
+    int result = wxID_CANCEL;
+    {
+        PlaylistDialog dialog(this, *this);
+        result = dialog.ShowModal();
+        playIndex = dialog.playRequested();
+    }
+    if (result == wxID_OK && playIndex >= 0 && playlist_.moveTo(playIndex)) {
+        savePosition();
+        playCurrent(true);
+    }
+    SetFocus();
+}
+
+void MainWindow::savePlaylist() {
+    hostSavePlaylistAs(this);
+    SetFocus();
+}
+
+bool MainWindow::hostSavePlaylistAs(wxWindow* parent) {
+    if (playlist_.empty()) {
+        announce(i18n_.t("pl_error_empty"), {}, true);
+        return false;
+    }
+    std::string title = i18n_.t("pl_btn_save");
+    while (!title.empty() && title.back() == '.') {
+        title.pop_back();
+    }
+    wxFileDialog dialog(parent, wxU8(title), "", "",
+                        wxU8(i18n_.t("wildcard_m3u8")) + "|*.m3u8",
+                        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dialog.ShowModal() != wxID_OK) {
+        return false;
+    }
+    std::string path = toUtf8(dialog.GetPath());
+    std::string lower = path;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.size() < 5 || lower.compare(lower.size() - 5, 5, ".m3u8") != 0) {
+        path += ".m3u8";
+    }
+    // M3U8: UTF-8، وأسماء البث في #EXTINF لأنها أوضح من الروابط.
+    std::ofstream out(ump::paths::pathFromUtf8(path), std::ios::binary | std::ios::trunc);
+    out << "#EXTM3U\n";
+    for (const auto& entry : playlist_.entries()) {
+        if (ump::formats::isStreamUrl(entry)) {
+            out << "#EXTINF:-1," << hostDisplayName(entry) << "\n";
+        }
+        out << entry << "\n";
+    }
+    out.close();
+    if (!out) {
+        announce(i18n_.format("pl_error_save", {{"error", path}}), {}, true);
+        return false;
+    }
+    announce(i18n_.format("pl_announce_saved",
+                          {{"name", ump::paths::toUtf8(
+                                        ump::paths::pathFromUtf8(path).filename().wstring())}}),
+             {}, true);
+    return true;
+}
+
+bool MainWindow::hostOpenPlaylistFile(wxWindow* parent) {
+    std::string title = i18n_.t("pl_btn_open");
+    while (!title.empty() && title.back() == '.') {
+        title.pop_back();
+    }
+    wxFileDialog dialog(parent, wxU8(title), "", "",
+                        wxU8(i18n_.t("wildcard_playlists")) + "|*.m3u;*.m3u8;*.pls|" +
+                            wxU8(i18n_.t("wildcard_all")) + "|*.*",
+                        wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dialog.ShowModal() != wxID_OK) {
+        return false;
+    }
+    return loadPlaylistFile(toUtf8(dialog.GetPath()), false);
+}
+
+bool MainWindow::loadPlaylistFile(const std::string& path, bool play) {
+    const auto fsPath = ump::paths::pathFromUtf8(path);
+    const auto items = ump::formats::parsePlaylistFile(fsPath);
+    if (items.empty() || !playlist_.setEntries(items) || playlist_.empty()) {
+        announce(i18n_.t("pl_error_no_playable"), {}, true);
+        return false;
+    }
+    settings_.addRecentFile(path);
+    rebuildRecentMenu();
+    const std::string name = ump::paths::toUtf8(fsPath.stem().wstring());
+    announce(i18n_.format("pl_announce_loaded",
+                          {{"name", name},
+                           {"items", i18n_.countPhrase("count_items",
+                                                       static_cast<long long>(playlist_.size()))}}),
+             "announce_playlist_position");
+    const std::size_t missing = items.size() - playlist_.size();
+    if (missing > 0) {
+        announce(i18n_.format("pl_announce_missing",
+                              {{"items", i18n_.countPhrase("count_items",
+                                                           static_cast<long long>(missing))}}),
+                 "announce_navigation_blocked");
+    }
+    if (play) {
+        savePosition();
+        playCurrent(false);
+    }
+    return true;
+}
+
+void MainWindow::openFolderPath(const std::string& folder) {
+    const auto files = ump::formats::listMediaInFolder(ump::paths::pathFromUtf8(folder));
+    if (files.empty()) {
+        announce(i18n_.t("pl_announce_nothing_added"), {}, true);
+        return;
+    }
+    playlist_.setEntries(files);
+    playCurrent(true);
+}
+
+void MainWindow::openStream(const std::string& url) {
+    savePosition();
+    playlist_.loadSingle(url);
+    playCurrent(true);
+}
+
+void MainWindow::playCurrent(bool announceFile) {
+    const std::string path = playlist_.current();
+    if (path.empty()) {
+        return;
+    }
+    if (!currentPath_.empty() && currentPath_ != path) {
+        savePosition();
+    }
+    currentPath_ = path;
+    const bool stream = ump::formats::isStreamUrl(path);
+    if (stream) {
+        currentFormat_ = i18n_.t("stream_format");
+    } else {
+        std::string extension = ump::formats::extensionOf(path);
+        if (!extension.empty() && extension.front() == '.') {
+            extension.erase(0, 1);
+        }
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        currentFormat_ = extension;
+    }
+
+    double start = 0.0;
+    bool resumed = false;
+    if (settings_.autoResume() && !stream) {
+        const double saved = settings_.positionFor(path);
+        if (saved > 1.0) {
+            start = settings_.smartRewind() ? std::max(0.0, saved - 5.0) : saved;
+            resumed = start > 1.0;
+        }
+    }
+
+    const std::string name = hostDisplayName(path);
+    fileLabel_->SetLabel(wxU8(name));
+    fileLabel_->SetName(wxU8(name));
+    updateWindowTitle();
+    applyMediaLayout(!stream &&
+                     ump::formats::isVideoExtension(ump::formats::extensionOf(path)));
+
+    engine_.setVolume(settings_.volume());
+    // السرعة المحفوظة لهذا الملف (file_speeds)، أو العادية.
+    engine_.setRate(stream ? 1.0 : settings_.fileSpeed(path));
+    if (!engine_.open(path, start)) {
+        SetStatusText(wxU8(i18n_.t("status_error_open")), 0);
+        // إن كان المحرك يعمل فقد أرسل حدث خطأ يُعلَن في onEngineError.
+        if (!engine_.available()) {
+            announce(i18n_.t("status_error_open"), {}, true);
+        }
+        return;
+    }
+    settings_.setLastMedia(path);
+    settings_.addRecentFile(path);
+    settings_.save();
+    rebuildRecentMenu();
+    updateInfoLabels();
+
+    if (announceFile) {
+        announce(i18n_.format("announce_file_loaded", {{"name", name}}), "announce_file_loaded");
+        if (playlist_.size() > 1 && playlist_.currentIndex() >= 0) {
+            announce(i18n_.format("announce_playlist_position",
+                                  {{"index", std::to_string(playlist_.currentIndex() + 1)},
+                                   {"total", std::to_string(playlist_.size())}}),
+                     "announce_playlist_position");
+        }
+    }
+    if (resumed) {
+        announce(i18n_.format("announce_resume_position", {{"time", formatTime(start)}}),
+                 "announce_resume_position");
+    }
+}
+
+// =================================================================== التشغيل
+
+void MainWindow::togglePlayPause() {
+    if (currentPath_.empty()) {
+        if (!playlist_.empty()) {
+            if (playlist_.currentIndex() < 0) {
+                playlist_.moveTo(0);
+            }
+            playCurrent(true);
+        }
+        return;
+    }
+    // بعد النهاية أو الإيقاف التام: فتح من جديد، فيُستكمل من الموضع المحفوظ.
+    if (state_ == ump::PlayerState::Ended || state_ == ump::PlayerState::Stopped ||
+        state_ == ump::PlayerState::Error) {
+        playCurrent(false);
+        return;
+    }
+    if (engine_.isPlaying()) {
+        engine_.pause();
+    } else {
+        engine_.play();
+    }
+}
+
+void MainWindow::stopPlayback() {
+    // إعلان التوقف يأتي مع حدث حالة المشغل.
+    if (currentPath_.empty()) {
+        return;
+    }
+    savePosition();
+    engine_.stop();
+}
+
+void MainWindow::playNext() {
+    if (!playlist_.hasNext()) {
+        announce(i18n_.t("announce_no_next_file"), "announce_navigation_blocked");
+        return;
+    }
+    savePosition();
+    playlist_.next();
+    playCurrent(true);
+}
+
+void MainWindow::playPrevious() {
+    if (!playlist_.hasPrevious()) {
+        announce(i18n_.t("announce_no_previous_file"), "announce_navigation_blocked");
+        return;
+    }
+    savePosition();
+    playlist_.previous();
+    playCurrent(true);
+}
+
+void MainWindow::handleEnded() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    settings_.clearPosition(currentPath_);
+    const std::string action = settings_.onPlaybackEndedAction();
+    if (action == "next_file" && playlist_.hasNext()) {
+        playlist_.next();
+        playCurrent(true);
+        return;
+    }
+    if (action == "repeat_file") {
+        engine_.open(currentPath_, 0.0);
+        engine_.setVolume(settings_.volume());
+    }
+}
+
+void MainWindow::performSeek(double target) {
+    // بعد النهاية أو الإيقاف التام لا يقبل VLC القفز: يُفتح الملف من الهدف.
+    if (state_ == ump::PlayerState::Ended || state_ == ump::PlayerState::Stopped) {
+        engine_.setVolume(settings_.volume());
+        engine_.open(currentPath_, target);
+    } else {
+        engine_.seek(target);
+    }
+    lastSeekTarget_ = target;
+    lastSeekMillis_ = nowMillis();
+    updateInfoLabels();
+}
+
+void MainWindow::seekTo(double seconds, bool speak) {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const double length = engine_.length();
+    double target = std::max(0.0, seconds);
+    if (length > 0) {
+        target = std::min(target, length);
+    }
+    performSeek(target);
+    if (speak) {
+        announceSeek(target, "numpad", 0.0, false);
+    }
+}
+
+void MainWindow::seekRelative(int seconds) {
+    if (currentPath_.empty()) {
+        return;
+    }
+    // المدة تُقرأ مرة واحدة.
+    const double length = engine_.length();
+    const double target = engine_.position() + seconds;
+    const double clamped = length > 0 ? std::clamp(target, 0.0, length) : std::max(0.0, target);
+    engine_.seek(clamped);
+    lastSeekTarget_ = clamped;
+    lastSeekMillis_ = nowMillis();
+    updateInfoLabels();
+    const char* type = std::abs(seconds) <= settings_.seekStep("normal") ? "seconds" : "minutes";
+    announceSeek(clamped, type, seconds, true);
+}
+
+void MainWindow::seekToPercent(int percent) {
+    if (currentPath_.empty()) {
+        return;
+    }
+    if (deferUntilDurationKnown([this, percent] { seekToPercent(percent); })) {
+        return;
+    }
+    const double target = engine_.length() * percent / 100.0;
+    rememberJump();
+    performSeek(target);
+    announceSeek(target, "numpad", 0.0, false);
+}
+
+void MainWindow::seekToStart() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    rememberJump();
+    performSeek(0.0);
+    announceSeek(0.0, "numpad", 0.0, false);
+}
+
+void MainWindow::seekToNearEnd() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    if (deferUntilDurationKnown([this] { seekToNearEnd(); })) {
+        return;
+    }
+    const double target = std::max(0.0, engine_.length() - 5.0);
+    rememberJump();
+    performSeek(target);
+    announceSeek(target, "numpad", 0.0, false);
+}
+
+void MainWindow::rememberJump() {
+    // قبل قفزة بعيدة: الموضع يُحفظ، فيرجع إليه المستخدم إن ضغط بالخطأ.
+    if (!currentPath_.empty() && !ump::formats::isStreamUrl(currentPath_)) {
+        jumpBackPath_ = currentPath_;
+        jumpBackPosition_ = engine_.position();
+    }
+}
+
+void MainWindow::jumpBack() {
+    // يرجع إلى ما قبل آخر قفزة؛ والضغطة الثانية تعود إلى حيث كان.
+    if (jumpBackPath_.empty() || jumpBackPath_ != currentPath_ || jumpBackPosition_ < 0) {
+        announce(i18n_.t("jump_back_none"), {}, true);
+        return;
+    }
+    const double target = jumpBackPosition_;
+    jumpBackPosition_ = engine_.position();
+    performSeek(target);
+    announce(i18n_.format("jump_back_done", {{"time", formatTime(target)}}), {}, true);
+}
+
+bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
+    // القفزة اللي محتاجة المدة (End والأرقام الجانبية) لو اتضغطت والملف
+    // لسه بيتحمّل: تتحفظ وتتنفّذ أول ما المدة تبقى معروفة، بدل ما تترمي في
+    // صمت. والطلب الأحدث يلغي اللي قبله.
+    if (engine_.length() > 0 && state_ != ump::PlayerState::Opening) {
+        return false;
+    }
+    pendingSeek_ = std::move(action);
+    return true;
+}
+
+void MainWindow::announceSeek(double position, const char* seekType, double jumpSeconds,
+                              bool hasJump) {
+    // announce_seek_mode: enabled/all، disabled، seconds_only، minutes_only.
+    const std::string mode = settings_.text("announce_seek_mode", "enabled");
+    if (mode == "disabled") {
+        return;
+    }
+    // أصغر قفزة تُعلَن: الضغط المتكرر على سهم العشر ثواني لا يصير ثرثرة.
+    // قفزات الأرقام الجانبية والذهاب لوقت تُعلَن دائمًا.
+    if (hasJump) {
+        const long long minimum = settings_.number("announce_seek_min_seconds", 0);
+        if (minimum > 0 && std::abs(jumpSeconds) < static_cast<double>(minimum)) {
+            return;
+        }
+    }
+    const std::string type = seekType;
+    bool speak = false;
+    if (mode == "enabled" || mode == "all") {
+        speak = true;
+    } else if (mode == "seconds_only") {
+        speak = type == "seconds" || type == "numpad";
+    } else if (mode == "minutes_only") {
+        speak = type == "minutes" || type == "numpad";
+    }
+    if (speak) {
+        announce(i18n_.format("announce_seek_position", {{"time", formatTime(position)}}));
+    }
+}
+
+void MainWindow::startHoldSeek(int keyCode, double initialDelta) {
+    if (holdingSeek_) {
+        return;
+    }
+    holdingSeek_ = true;
+    holdingKey_ = keyCode;
+    seekSpeedMultiplier_ = 1.0;
+    holdTarget_ = engine_.position();
+    holdStart_ = holdTarget_;
+    // الصوت مكتوم أثناء المسك، ويرجع كما كان عند الإفلات.
+    mutedForHold_ = !engine_.muted();
+    if (mutedForHold_) {
+        engine_.setMuted(true);
+    }
+    // الضغطة الأولى بالمقدار المضبوط بالضبط؛ التسارع للمسك المطوّل.
+    stepHoldSeek(initialDelta, false);
+    holdSeekTimer_.Start(80);
+}
+
+void MainWindow::stepHoldSeek(double baseDelta, bool accelerate) {
+    const double length = engine_.length();
+    if (length <= 0) {
+        return;
+    }
+    if (holdTarget_ < 0) {
+        holdTarget_ = engine_.position();
+    }
+    if (accelerate) {
+        seekSpeedMultiplier_ = std::min(60.0, seekSpeedMultiplier_ * 1.25);
+    }
+    holdTarget_ = std::clamp(holdTarget_ + baseDelta * seekSpeedMultiplier_, 0.0, length);
+    updateInfoLabels();
+}
+
+void MainWindow::onHoldSeekTimer(wxTimerEvent&) {
+    if (!(wxGetKeyState(WXK_RIGHT) || wxGetKeyState(WXK_LEFT))) {
+        stopHoldSeek();
+        return;
+    }
+    if (holdingKey_ == WXK_RIGHT || holdingKey_ == WXK_LEFT) {
+        stepHoldSeek(holdingKey_ == WXK_RIGHT ? 1.5 : -1.5, true);
+    } else {
+        stopHoldSeek();
+    }
+}
+
+void MainWindow::stopHoldSeek() {
+    if (!holdingSeek_) {
+        holdingKey_ = 0;
+        return;
+    }
+    holdingSeek_ = false;
+    holdingKey_ = 0;
+    holdSeekTimer_.Stop();
+    if (holdTarget_ >= 0) {
+        const double target = holdTarget_;
+        const double jump = holdStart_ >= 0 ? target - holdStart_ : 0.0;
+        const bool hasJump = holdStart_ >= 0;
+        holdTarget_ = -1.0;
+        holdStart_ = -1.0;
+        engine_.seek(target);
+        lastSeekTarget_ = target;
+        lastSeekMillis_ = nowMillis();
+        announceSeek(target, "seconds", jump, hasJump);
+    }
+    if (mutedForHold_) {
+        engine_.setMuted(false);
+        mutedForHold_ = false;
+    }
+    updateInfoLabels();
+}
+
+void MainWindow::onKeyUp(wxKeyEvent& event) {
+    const int key = event.GetKeyCode();
+    if ((key == WXK_RIGHT || key == WXK_LEFT) && holdingKey_ == key) {
+        stopHoldSeek();
+    }
+    event.Skip();
+}
+
+void MainWindow::registerGlobalMediaKeys() {
+    // أزرار الوسائط في لوحة المفاتيح تعمل والبرنامج في الخلفية
+    // (enable_global_media_keys).
+    if (!settings_.flag("enable_global_media_keys", true)) {
+        return;
+    }
+    constexpr int kFirstHotKey = 0xB000;
+    const int keys[] = {WXK_MEDIA_PLAY_PAUSE, WXK_MEDIA_STOP, WXK_MEDIA_NEXT_TRACK,
+                        WXK_MEDIA_PREV_TRACK};
+    for (int i = 0; i < 4; ++i) {
+        if (RegisterHotKey(kFirstHotKey + i, wxMOD_NONE, keys[i])) {
+            mediaHotKeys_.push_back(kFirstHotKey + i);
+        }
+    }
+}
+
+void MainWindow::unregisterGlobalMediaKeys() {
+    for (int id : mediaHotKeys_) {
+        UnregisterHotKey(id);
+    }
+    mediaHotKeys_.clear();
+}
+
+void MainWindow::onGlobalHotKey(wxKeyEvent& event) {
+    switch (event.GetId() - 0xB000) {
+        case 0:
+            togglePlayPause();
+            break;
+        case 1:
+            stopPlayback();
+            break;
+        case 2:
+            playNext();
+            break;
+        case 3:
+            playPrevious();
+            break;
+        default:
+            event.Skip();
+            break;
+    }
+}
+
+void MainWindow::announceDebounced(const std::string& message, const std::string& settingKey) {
+    pendingManualMessage_ = message;
+    pendingManualKey_ = settingKey;
+    hasPendingManual_ = true;
+    manualAnnounceTimer_.Start(120, wxTIMER_ONE_SHOT);
+}
+
+void MainWindow::changeVolume(int delta) {
+    const int value = std::clamp(engine_.volume() + delta, 0, kMaxVolume);
+    engine_.setVolume(value);
+    settings_.setVolume(value);
+    volumeSlider_->SetValue(value);
+    volumePercentLabel_->SetLabel(wxString::Format("%d%%", value));
+    lastAnnouncedVolume_ = value;
+    announce(i18n_.format("announce_volume", {{"percent", std::to_string(value)}}),
+             "announce_volume_changes");
+}
+
+void MainWindow::toggleMute() {
+    const bool wasMuted = engine_.muted();
+    engine_.setMuted(!wasMuted);
+    announce(i18n_.t(wasMuted ? "announce_unmuted" : "announce_muted"), "announce_mute_toggle");
+}
+
+void MainWindow::changeSpeed(double target) {
+    const double rate = std::clamp(std::round(target * 100.0) / 100.0,
+                                   ump::Settings::kMinPlaybackSpeed,
+                                   ump::Settings::kMaxPlaybackSpeed);
+    engine_.setRate(rate);
+    // _remember_speed: السرعة تفضيل للملف نفسه (كتاب صوتي بسرعة 1.5).
+    if (!currentPath_.empty() && !ump::formats::isStreamUrl(currentPath_)) {
+        settings_.setFileSpeed(currentPath_, rate);
+    }
+    announce(i18n_.format("announce_playback_speed", {{"speed", formatSpeed(rate)}}),
+             "announce_playback_speed");
+}
+
+void MainWindow::goToTime() {
+    if (currentPath_.empty()) {
+        announce(i18n_.t("goto_no_file"), {}, true);
+        return;
+    }
+    const double length = engine_.length();
+    wxTextEntryDialog dialog(
+        this, wxU8(i18n_.format("goto_prompt", {{"total", formatTime(length)}})),
+        wxU8(i18n_.t("goto_title")));
+    if (dialog.ShowModal() != wxID_OK) {
+        SetFocus();
+        return;
+    }
+    SetFocus();
+    double target = 0.0;
+    if (!parseTimeText(dialog.GetValue(), &target)) {
+        announce(i18n_.t("goto_invalid"), {}, true);
+        return;
+    }
+    if (length > 0 && target > length) {
+        announce(i18n_.format("goto_past_end", {{"total", formatTime(length)}}), {}, true);
+        return;
+    }
+    rememberJump();
+    seekTo(target, false);
+    announce(i18n_.format("goto_done", {{"time", formatTime(target)}}), {}, true);
+}
+
+void MainWindow::announceTimeStatus() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const std::string message =
+        i18n_.format("announce_time_status", {{"current", formatTime(engine_.position())}});
+    SetStatusText(wxU8(message), 0);
+    announceDebounced(message, "announce_time_status");
+}
+
+void MainWindow::announceRemaining() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const double length = engine_.length();
+    const double remaining = length > 0 ? std::max(0.0, length - engine_.position()) : 0.0;
+    const std::string message =
+        i18n_.format("announce_remaining_only", {{"remaining", formatTime(remaining)}});
+    SetStatusText(wxU8(message), 0);
+    announceDebounced(message, "announce_remaining_time");
+}
+
+void MainWindow::announceDuration() {
+    if (currentPath_.empty()) {
+        return;
+    }
+    const std::string message =
+        i18n_.format("announce_duration", {{"total", formatTime(engine_.length())}});
+    SetStatusText(wxU8(message), 0);
+    announceDebounced(message, "announce_duration_announce");
+}
+
+void MainWindow::toggleAnnouncements() {
+    const bool enabled = !settings_.announceAccessibility();
+    settings_.setAnnounceAccessibility(enabled);
+    settings_.save();
+    const std::string text =
+        i18n_.t(enabled ? "announce_accessibility_enabled" : "announce_accessibility_disabled");
+    showMessage(text);
+    announcer_.announce(text);
+}
+
+void MainWindow::toggleFullScreen() {
+    const bool going = !IsFullScreen();
+    ShowFullScreen(going);
+    headerPanel_->Show(!going);
+    controlsPanel_->Show(!going);
+    mainPanel_->Layout();
+    const std::string message =
+        i18n_.t(going ? "announce_fullscreen_on" : "announce_fullscreen_off");
+    SetStatusText(wxU8(message), 0);
+    announce(message, "announce_fullscreen");
+}
+
+void MainWindow::showAbout() {
+    wxMessageBox(wxU8(i18n_.t("about_text")), wxU8(i18n_.t("menu_about")),
+                 wxOK | wxICON_INFORMATION, this);
+    SetFocus();
+}
+
+void MainWindow::savePosition() {
+    if (currentPath_.empty() || ump::formats::isStreamUrl(currentPath_)) {
+        return;
+    }
+    const double length = engine_.length();
+    const double position = engine_.position();
+    if (length > 0 && position >= length - 2.0) {
+        settings_.clearPosition(currentPath_);
+        return;
+    }
+    if (position > 1.0) {
+        settings_.setPosition(currentPath_, position);
+    }
+}
+
+void MainWindow::announce(const std::string& text, const std::string& settingKey, bool force) {
+    if (text.empty()) {
+        return;
+    }
+    showMessage(text);
+    if (!force && !settings_.isAnnouncementEnabled(settingKey)) {
+        return;
+    }
+    announcer_.announce(text);
+}
+
+void MainWindow::showMessage(const std::string& text) {
+    // الخانة الثانية: آخر ما أعلنه البرنامج، فيراه المبصر، ثم تُمسح بعد
+    // 15 ثانية.
+    SetStatusText(wxU8(text), 1);
+    messageTimer_.StartOnce(15000);
+}

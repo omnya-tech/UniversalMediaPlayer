@@ -1,0 +1,24 @@
+# Build output
+build/
+out/
+vcpkg_installed/
+CMakeUserPresets.json
+
+# Dependencies fetched by tools/setup_deps.ps1
+tools/vcpkg/
+third_party/vlc-sdk-*/
+third_party/vlc-runtime/
+resources/vlc-*/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Build output from build.bat (exes + VLC)
+bin/

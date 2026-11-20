@@ -1,0 +1,594 @@
+#include "core/engine.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <iterator>
+#include <mutex>
+#include <string>
+
+#include "app/logging.h"
+#include "app/paths.h"
+#include "core/formats.h"
+
+#if UMP_HAVE_VLC
+#include <vlc/vlc.h>
+#endif
+
+namespace ump {
+
+#if UMP_HAVE_VLC
+
+namespace {
+
+// نفس حدود النسخة البايثون (_MIN/_MAX_PLAYBACK_SPEED).
+constexpr double kMinRate = 0.5;
+constexpr double kMaxRate = 2.0;
+
+struct Handlers {
+    Engine::StateHandler state;
+    Engine::ErrorHandler error;
+    Engine::LengthHandler length;
+    Engine::MediaHandler media;
+};
+
+// VLC بجانب البرنامج في مجلد خاص بالمعمارية، حتى تجتمع نسختا 64 و32 بت
+// في مجلد واحد. المجلد نفسه كاحتياط لتوزيعات قديمة.
+std::filesystem::path findVlcDir() {
+#ifdef _WIN64
+    const wchar_t* const archFolder = L"vlc-x64";
+#else
+    const wchar_t* const archFolder = L"vlc-x86";
+#endif
+    const auto exe = paths::exeDir();
+    for (const auto& dir : {exe / archFolder, exe}) {
+        std::error_code error;
+        if (std::filesystem::exists(dir / L"libvlc.dll", error)) {
+            return dir;
+        }
+    }
+    return {};
+}
+
+}  // namespace
+
+struct Engine::Impl {
+    libvlc_instance_t* instance = nullptr;
+    libvlc_media_player_t* player = nullptr;
+    libvlc_event_manager_t* events = nullptr;
+    void* hwnd = nullptr;
+
+    std::atomic<bool> shuttingDown{false};
+    std::atomic<bool> hasMedia{false};
+    std::atomic<int> state{static_cast<int>(PlayerState::Idle)};
+    std::atomic<long long> lengthMs{0};
+    std::atomic<int> volume{100};
+    std::atomic<bool> muted{false};
+    std::atomic<float> rate{1.0f};
+
+    std::mutex apiMutex;
+    std::mutex handlerMutex;
+    Handlers handlers;
+
+    static void eventCallback(const libvlc_event_t* event, void* userData);
+    void dispatch(const libvlc_event_t* event);
+
+    void setState(PlayerState newState) {
+        const int previous = state.exchange(static_cast<int>(newState));
+        if (previous == static_cast<int>(newState)) {
+            return;
+        }
+        Engine::StateHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(handlerMutex);
+            handler = handlers.state;
+        }
+        if (handler && !shuttingDown.load()) {
+            handler(newState);
+        }
+    }
+
+    void notifyError() {
+        Engine::ErrorHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(handlerMutex);
+            handler = handlers.error;
+        }
+        if (handler && !shuttingDown.load()) {
+            handler("تعذّر تشغيل الوسائط");
+        }
+    }
+
+    void notifyLength() {
+        Engine::LengthHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(handlerMutex);
+            handler = handlers.length;
+        }
+        if (handler && !shuttingDown.load()) {
+            handler(lengthMs.load() / 1000.0);
+        }
+    }
+
+    void notifyMedia() {
+        Engine::MediaHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(handlerMutex);
+            handler = handlers.media;
+        }
+        if (handler && !shuttingDown.load()) {
+            handler();
+        }
+    }
+
+    void releasePlayerLocked() {
+        if (!player) {
+            return;
+        }
+        if (events) {
+            libvlc_event_detach(events, libvlc_MediaPlayerMediaChanged, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerOpening, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerBuffering, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerPlaying, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerPaused, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerStopped, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerEndReached, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerEncounteredError, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerTimeChanged, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerLengthChanged, eventCallback, this);
+            libvlc_event_detach(events, libvlc_MediaPlayerVout, eventCallback, this);
+            events = nullptr;
+        }
+        libvlc_media_player_stop(player);
+        libvlc_media_player_release(player);
+        player = nullptr;
+        hasMedia = false;
+        lengthMs = 0;
+        state = static_cast<int>(PlayerState::Idle);
+    }
+};
+
+void Engine::Impl::eventCallback(const libvlc_event_t* event, void* userData) {
+    auto* self = static_cast<Impl*>(userData);
+    if (self) {
+        self->dispatch(event);
+    }
+}
+
+void Engine::Impl::dispatch(const libvlc_event_t* event) {
+    if (shuttingDown.load()) {
+        return;
+    }
+    switch (event->type) {
+        case libvlc_MediaPlayerMediaChanged:
+            hasMedia = true;
+            notifyMedia();
+            break;
+        case libvlc_MediaPlayerOpening:
+            setState(PlayerState::Opening);
+            break;
+        case libvlc_MediaPlayerBuffering:
+            setState(PlayerState::Buffering);
+            break;
+        case libvlc_MediaPlayerPlaying:
+            setState(PlayerState::Playing);
+            break;
+        case libvlc_MediaPlayerPaused:
+            setState(PlayerState::Paused);
+            break;
+        case libvlc_MediaPlayerStopped:
+            setState(PlayerState::Stopped);
+            break;
+        case libvlc_MediaPlayerEndReached:
+            setState(PlayerState::Ended);
+            break;
+        case libvlc_MediaPlayerEncounteredError:
+            setState(PlayerState::Error);
+            notifyError();
+            break;
+        case libvlc_MediaPlayerLengthChanged: {
+            const libvlc_time_t length = event->u.media_player_length_changed.new_length;
+            lengthMs = length > 0 ? static_cast<long long>(length) : 0;
+            notifyLength();
+            break;
+        }
+        case libvlc_MediaPlayerTimeChanged:
+            break;
+        case libvlc_MediaPlayerVout:
+            notifyMedia();
+            break;
+        default:
+            break;
+    }
+}
+
+Engine::Engine() : impl_(new Impl()) {}
+
+Engine::~Engine() {
+    shutdown();
+    delete impl_;
+    impl_ = nullptr;
+}
+
+bool Engine::initialize(std::string* error) {
+    if (!impl_) {
+        return false;
+    }
+    if (impl_->instance) {
+        return true;
+    }
+
+    // libvlc.dll مربوط بتحميل مؤجّل (/DELAYLOAD): نحمّله هنا من مجلده قبل
+    // أول استدعاء، وإلا انهار البرنامج عند غيابه بدل أن يعمل بلا صوت.
+    const auto vlcDir = findVlcDir();
+    if (vlcDir.empty()) {
+        if (error) {
+            *error = "libvlc.dll غير موجود";
+        }
+        logging::error("لم يوجد libvlc.dll في مجلد vlc بجانب البرنامج");
+        return false;
+    }
+    // LOAD_WITH_ALTERED_SEARCH_PATH: يجد libvlccore.dll في المجلد نفسه.
+    if (!LoadLibraryExW((vlcDir / L"libvlc.dll").c_str(), nullptr,
+                        LOAD_WITH_ALTERED_SEARCH_PATH)) {
+        if (error) {
+            *error = "تعذّر تحميل libvlc.dll";
+        }
+        logging::error("LoadLibrary libvlc.dll فشل، رمز " + std::to_string(GetLastError()));
+        return false;
+    }
+
+    const auto pluginDir = vlcDir / L"plugins";
+    if (std::filesystem::is_directory(pluginDir)) {
+        SetEnvironmentVariableW(L"VLC_PLUGIN_PATH", pluginDir.c_str());
+    }
+
+    const char* arguments[] = {
+        "--no-video-title-show",
+        "--no-osd",
+        "--intf=dummy",
+    };
+    impl_->instance = libvlc_new(static_cast<int>(std::size(arguments)), arguments);
+    if (!impl_->instance) {
+        if (error) {
+            *error = "تعذّر تحميل libVLC";
+        }
+        logging::error("libvlc_new فشل");
+        return false;
+    }
+    logging::info("libVLC جاهز: " + std::string(libvlc_get_version()));
+    return true;
+}
+
+void Engine::shutdown() {
+    if (!impl_) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->handlerMutex);
+        impl_->handlers = {};
+    }
+    impl_->shuttingDown = true;
+    {
+        std::lock_guard<std::mutex> lock(impl_->apiMutex);
+        impl_->releasePlayerLocked();
+        if (impl_->instance) {
+            libvlc_release(impl_->instance);
+            impl_->instance = nullptr;
+        }
+    }
+}
+
+bool Engine::available() const { return impl_ && impl_->instance != nullptr; }
+
+bool Engine::open(const std::string& mrl, double startSeconds) {
+    if (!impl_ || !impl_->instance || mrl.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->releasePlayerLocked();
+
+    libvlc_media_t* media = nullptr;
+    if (formats::isStreamUrl(mrl)) {
+        media = libvlc_media_new_location(impl_->instance, mrl.c_str());
+    } else {
+        media = libvlc_media_new_path(impl_->instance, mrl.c_str());
+    }
+    if (!media) {
+        logging::error("تعذّر إنشاء وسائط VLC: " + mrl);
+        impl_->notifyError();
+        return false;
+    }
+    if (startSeconds > 1.0) {
+        char option[64] = {};
+        std::snprintf(option, sizeof(option), ":start-time=%.3f", startSeconds);
+        libvlc_media_add_option(media, option);
+    }
+    libvlc_media_add_option(media, ":no-video-title-show");
+
+    impl_->player = libvlc_media_player_new_from_media(media);
+    libvlc_media_release(media);
+    if (!impl_->player) {
+        logging::error("تعذّر إنشاء مشغل VLC");
+        impl_->notifyError();
+        return false;
+    }
+
+    impl_->hasMedia = true;
+    impl_->events = libvlc_media_player_event_manager(impl_->player);
+    if (impl_->events) {
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerMediaChanged,
+                            Impl::eventCallback, impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerOpening, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerBuffering, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerPlaying, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerPaused, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerStopped, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerEndReached, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerEncounteredError,
+                            Impl::eventCallback, impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerTimeChanged, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerLengthChanged, Impl::eventCallback,
+                            impl_);
+        libvlc_event_attach(impl_->events, libvlc_MediaPlayerVout, Impl::eventCallback, impl_);
+    }
+
+    if (impl_->hwnd) {
+        libvlc_media_player_set_hwnd(impl_->player, impl_->hwnd);
+    }
+    // نافذة VLC الداخلية لا تلتقط لوحة المفاتيح والفأرة، فتبقى اختصارات
+    // البرنامج تعمل بعد النقر على الفيديو.
+    libvlc_video_set_key_input(impl_->player, 0);
+    libvlc_video_set_mouse_input(impl_->player, 0);
+    libvlc_audio_set_volume(impl_->player, impl_->volume.load());
+    libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
+
+    impl_->setState(PlayerState::Opening);
+    if (libvlc_media_player_play(impl_->player) != 0) {
+        logging::error("libvlc_media_player_play فشل: " + mrl);
+        impl_->notifyError();
+        return false;
+    }
+    libvlc_media_player_set_rate(impl_->player, impl_->rate.load());
+    return true;
+}
+
+void Engine::play() {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_media_player_play(impl_->player);
+        libvlc_media_player_set_rate(impl_->player, impl_->rate.load());
+    }
+}
+
+void Engine::pause() {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player && libvlc_media_player_get_state(impl_->player) == libvlc_Playing) {
+        libvlc_media_player_pause(impl_->player);
+    }
+}
+
+void Engine::togglePause() {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_media_player_pause(impl_->player);
+    }
+}
+
+void Engine::stop() {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_media_player_stop(impl_->player);
+    }
+}
+
+bool Engine::isPlaying() const {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    return impl_->player && libvlc_media_player_is_playing(impl_->player) == 1;
+}
+
+bool Engine::isPaused() const {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    return impl_->player && libvlc_media_player_get_state(impl_->player) == libvlc_Paused;
+}
+
+bool Engine::hasMedia() const { return impl_ && impl_->hasMedia.load(); }
+
+void Engine::setVideoWindow(void* hwnd) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->hwnd = hwnd;
+    if (impl_->player) {
+        libvlc_media_player_set_hwnd(impl_->player, hwnd);
+    }
+}
+
+bool Engine::hasVideoOutput() const {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return false;
+    unsigned width = 0;
+    unsigned height = 0;
+    return libvlc_video_get_size(impl_->player, 0, &width, &height) == 0 && width > 0 &&
+           height > 0;
+}
+
+double Engine::position() const {
+    if (!impl_) return 0.0;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return 0.0;
+    const libvlc_time_t time = libvlc_media_player_get_time(impl_->player);
+    return time > 0 ? static_cast<double>(time) / 1000.0 : 0.0;
+}
+
+double Engine::length() const {
+    if (!impl_) return 0.0;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return 0.0;
+    const libvlc_time_t length = libvlc_media_player_get_length(impl_->player);
+    return length > 0 ? static_cast<double>(length) / 1000.0 : 0.0;
+}
+
+void Engine::seek(double seconds) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return;
+    const libvlc_time_t length = libvlc_media_player_get_length(impl_->player);
+    libvlc_time_t target = static_cast<libvlc_time_t>(std::max(0.0, seconds) * 1000.0);
+    if (length > 0) {
+        target = std::min(target, length);
+    }
+    libvlc_media_player_set_time(impl_->player, target);
+}
+
+void Engine::seekRelative(double deltaSeconds, double minimum, double maximum) {
+    const double length = this->length();
+    const double upper = length > 0 ? length : maximum;
+    const double target = std::clamp(position() + deltaSeconds, minimum, upper);
+    seek(target);
+}
+
+int Engine::volume() const {
+    if (!impl_) return 0;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        const int value = libvlc_audio_get_volume(impl_->player);
+        if (value >= 0) {
+            return std::clamp(value, 0, 100);
+        }
+    }
+    return impl_->volume.load();
+}
+
+void Engine::setVolume(int percent) {
+    if (!impl_) return;
+    const int value = std::clamp(percent, 0, 100);
+    impl_->volume = value;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_audio_set_volume(impl_->player, value);
+    }
+}
+
+bool Engine::muted() const {
+    if (!impl_) return false;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        return libvlc_audio_get_mute(impl_->player) == 1;
+    }
+    return impl_->muted.load();
+}
+
+void Engine::setMuted(bool muted) {
+    if (!impl_) return;
+    impl_->muted = muted;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_audio_set_mute(impl_->player, muted ? 1 : 0);
+    }
+}
+
+double Engine::rate() const {
+    if (!impl_) return 1.0;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        const float value = libvlc_media_player_get_rate(impl_->player);
+        if (value > 0.0f) {
+            return value;
+        }
+    }
+    return impl_->rate.load();
+}
+
+void Engine::setRate(double rate) {
+    if (!impl_) return;
+    const double value = std::clamp(rate, kMinRate, kMaxRate);
+    impl_->rate = static_cast<float>(value);
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (impl_->player) {
+        libvlc_media_player_set_rate(impl_->player, static_cast<float>(value));
+    }
+}
+
+void Engine::setStateHandler(StateHandler handler) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->handlerMutex);
+    impl_->handlers.state = std::move(handler);
+}
+
+void Engine::setErrorHandler(ErrorHandler handler) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->handlerMutex);
+    impl_->handlers.error = std::move(handler);
+}
+
+void Engine::setLengthHandler(LengthHandler handler) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->handlerMutex);
+    impl_->handlers.length = std::move(handler);
+}
+
+void Engine::setMediaHandler(MediaHandler handler) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->handlerMutex);
+    impl_->handlers.media = std::move(handler);
+}
+
+#else  // !UMP_HAVE_VLC
+
+// بناء بلا VLC: نفس الواجهة، وتشغيل صامت يوضّح السبب في السجل.
+Engine::Engine() : impl_(nullptr) {}
+Engine::~Engine() = default;
+bool Engine::initialize(std::string* error) {
+    if (error) *error = "لم يُبنَ المشروع مع VLC";
+    logging::warning("VLC غير متاح في هذا البناء");
+    return false;
+}
+void Engine::shutdown() {}
+bool Engine::available() const { return false; }
+bool Engine::open(const std::string&, double) { return false; }
+void Engine::play() {}
+void Engine::pause() {}
+void Engine::togglePause() {}
+void Engine::stop() {}
+bool Engine::isPlaying() const { return false; }
+bool Engine::isPaused() const { return false; }
+bool Engine::hasMedia() const { return false; }
+void Engine::setVideoWindow(void*) {}
+bool Engine::hasVideoOutput() const { return false; }
+double Engine::position() const { return 0.0; }
+double Engine::length() const { return 0.0; }
+void Engine::seek(double) {}
+void Engine::seekRelative(double, double, double) {}
+int Engine::volume() const { return 100; }
+void Engine::setVolume(int) {}
+bool Engine::muted() const { return false; }
+void Engine::setMuted(bool) {}
+double Engine::rate() const { return 1.0; }
+void Engine::setRate(double) {}
+void Engine::setStateHandler(StateHandler) {}
+void Engine::setErrorHandler(ErrorHandler) {}
+void Engine::setLengthHandler(LengthHandler) {}
+void Engine::setMediaHandler(MediaHandler) {}
+
+#endif  // UMP_HAVE_VLC
+
+}  // namespace ump

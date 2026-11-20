@@ -1,0 +1,77 @@
+#pragma once
+
+#include <functional>
+#include <string>
+
+namespace ump {
+
+enum class PlayerState {
+    Idle,
+    Opening,
+    Buffering,
+    Playing,
+    Paused,
+    Stopped,
+    Ended,
+    Error,
+};
+
+// غلاف رقيق حول libVLC، بنفس سلوك core/engine.py: فتح ملف أو رابط،
+// تشغيل/إيقاف/استكمال، صوت وكتم، سرعة، وإخراج الفيديو في نافذة.
+// كل الدوال تُستدعى من خيط الواجهة، ما عدا معالجات الأحداث التي قد
+// تُستدعى من خيوط VLC: على المستمع إعادة نشرها إلى خيط الواجهة.
+class Engine {
+public:
+    using StateHandler = std::function<void(PlayerState)>;
+    using ErrorHandler = std::function<void(const std::string&)>;
+    using LengthHandler = std::function<void(double)>;
+    using MediaHandler = std::function<void()>;
+
+    Engine();
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    bool initialize(std::string* error);
+    void shutdown();
+    bool available() const;
+
+    // mrl: مسار محلي UTF-8 أو رابط بث. startSeconds للاستكمال.
+    bool open(const std::string& mrl, double startSeconds = 0.0);
+    void play();
+    void pause();
+    void togglePause();
+    void stop();
+
+    bool isPlaying() const;
+    bool isPaused() const;
+    bool hasMedia() const;
+
+    // نافذة إخراج الفيديو (HWND). يُطبَّق على المشغل الحالي وفورًا.
+    void setVideoWindow(void* hwnd);
+    bool hasVideoOutput() const;
+
+    double position() const;  // ثوانٍ
+    double length() const;    // ثوانٍ، 0 للبث المباشر
+    void seek(double seconds);
+    void seekRelative(double deltaSeconds, double minimum, double maximum);
+
+    int volume() const;
+    void setVolume(int percent);
+    bool muted() const;
+    void setMuted(bool muted);
+
+    double rate() const;
+    void setRate(double rate);
+
+    void setStateHandler(StateHandler handler);
+    void setErrorHandler(ErrorHandler handler);
+    void setLengthHandler(LengthHandler handler);
+    void setMediaHandler(MediaHandler handler);
+
+private:
+    struct Impl;
+    Impl* impl_ = nullptr;
+};
+
+}  // namespace ump
