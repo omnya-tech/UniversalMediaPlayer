@@ -37,6 +37,7 @@
 #include "core/equalizer.h"
 #include "core/formats.h"
 #include "gui/equalizer_dialog.h"
+#include "core/radio_sources.h"
 #include "gui/history_dialog.h"
 #include "gui/player_icons.h"
 #include "gui/sleep_timer_dialog.h"
@@ -751,8 +752,8 @@ void MainWindow::buildMenu() {
         addItem(radioMenu, t("menu_radio_enabled"), nullptr, [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
             ->Check(true);
         radioMenu->AppendSeparator();
-        addPending(radioMenu, t("menu_radio_directory"), "radio");
-        addPending(radioMenu, t("menu_radio_search"), "radio_search");
+        addItem(radioMenu, t("menu_radio_directory"), "radio", radioGuard([this] { showRadioDialog(); }));
+        addItem(radioMenu, t("menu_radio_search"), "radio_search", radioGuard([this] { showRadioSearch(); }));
         addPending(radioMenu, t("menu_radio_tracker"), nullptr);
         addPending(radioMenu, t("menu_radio_settings"), nullptr);
         addItem(radioMenu, t("menu_radio_stop"), "radio_stop", radioGuard([this] { stopRadio(); }));
@@ -2985,6 +2986,8 @@ void MainWindow::playRadioStation(const ump::RadioStation& station,
     }
     entryTitles_[station.url] = station.name;
     openStream(station.url);
+    // radio-browser يطلب أن يُبلَّغ بالتشغيل؛ في الخلفية، وفشله لا يهم
+    std::thread([uuid = station.uuid] { ump::radio_sources::reportClick(uuid); }).detach();
 }
 
 std::vector<ump::RadioStation> MainWindow::stationRingFor(const std::string& url) {
@@ -3087,6 +3090,10 @@ void MainWindow::copyRadioLink() {
         announce(i18n_.t("radio_nothing_playing"), {}, true);
         return;
     }
+    copyLink(url, hostDisplayName(url));
+}
+
+void MainWindow::copyLink(const std::string& url, const std::string& name) {
     if (!wxTheClipboard->Open()) {
         announce(i18n_.t("radio_copy_failed"), {}, true);
         return;
@@ -3094,7 +3101,40 @@ void MainWindow::copyRadioLink() {
     wxTheClipboard->SetData(new wxTextDataObject(wxU8(url)));
     wxTheClipboard->Flush();
     wxTheClipboard->Close();
-    announce(i18n_.format("radio_link_copied", {{"name", hostDisplayName(url)}}), {}, true);
+    announce(i18n_.format("radio_link_copied", {{"name", name}}), {}, true);
+}
+
+void MainWindow::radioNotPorted(const std::string& feature) { notPorted(featureName(feature)); }
+
+bool MainWindow::radioIsPlaying(const std::string& url) const {
+    // المحطة تُسمع الآن أو تُفتح
+    return !url.empty() && liveUrl() == url &&
+           (state_ == ump::PlayerState::Playing || state_ == ump::PlayerState::Opening ||
+            state_ == ump::PlayerState::Buffering);
+}
+
+void MainWindow::configureRadioSources() {
+    // إعدادات الراديو: الأدلة المستعملة، ودمج نسخ الإذاعة الواحدة
+    ump::radio_sources::configure(settings_.textList("radio_sources"), settings_.flag("radio_merge_copies", true),
+                                  settings_.text("radio_link_preference", "stable"));
+}
+
+void MainWindow::showRadioDialog() {
+    configureRadioSources();
+    {
+        RadioDialog dialog(this, *this);
+        dialog.ShowModal();
+    }
+    SetFocus();
+}
+
+void MainWindow::showRadioSearch() {
+    configureRadioSources();
+    {
+        RadioSearchDialog dialog(this, *this);
+        dialog.ShowModal();
+    }
+    SetFocus();
 }
 
 void MainWindow::pollStreamTitle() {

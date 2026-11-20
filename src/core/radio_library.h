@@ -1,8 +1,11 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -27,9 +30,12 @@ struct RadioStation {
     double changed = 0.0;
 };
 
+// بلد من قائمة الدليل: الرمز، والاسم الإنجليزي، وعدد المحطات.
+using RadioCountry = std::tuple<std::string, std::string, long long>;
+
 // مكتبة محطات المستخدم (core/radio_library.py)، في radio_stations.json المشترك
 // مع النسخة البايثون. الملف يُحفظ كما هو: ما لا تعرفه هذه النسخة (تقرير
-// المتتبع والبلاد المحمّلة) يبقى بلا تغيير.
+// المتتبع) يبقى بلا تغيير.
 class RadioLibrary {
 public:
     static constexpr const char* kWorld = "*";
@@ -37,21 +43,43 @@ public:
 
     explicit RadioLibrary(std::filesystem::path path);
 
+    static RadioStation fromJson(const nlohmann::ordered_json& item);
+    static nlohmann::ordered_json toJson(const RadioStation& station);
+
     bool save();
     std::size_t size() const;
-    // المحطات (كلها، أو بلد، أو مجموعة مصدر «@mp3quran»)، الأكثر استماعًا أولًا.
+    // المحطات (كلها، أو بلد، أو مجموعة مصدر «@mp3quran»، أو مجال «#quran»)،
+    // الأكثر استماعًا أولًا.
     std::vector<RadioStation> stations(const std::string& key = {}) const;
+    std::optional<RadioStation> get(const std::string& uuid) const;
     std::vector<RadioStation> favorites() const;
     bool findByUrl(const std::string& url, RadioStation* out) const;
     bool isFavorite(const std::string& uuid) const;
     void setFavorite(const std::string& uuid, bool favorite);
 
+    // يضيف ما ليس في المكتبة ويرجع عدد المضاف. ما حذفه المستخدم لا يعود
+    // بالإضافة التلقائية، ويعود لو أضافه بنفسه (force).
+    std::size_t add(const std::vector<RadioStation>& stations, bool force = false);
+    // يحذف المحطة ويذكرها، فلا تعيدها الإضافة التلقائية.
+    void remove(const std::string& uuid);
+
+    bool isLoaded(const std::string& key) const;
+    void markLoaded(const std::string& key, double when);
+    // قائمة بلاد الدليل من آخر تحميل، ووقته.
+    std::pair<std::vector<RadioCountry>, double> countries() const;
+    void setCountries(const std::vector<RadioCountry>& countries, double when);
+    // {الرمز: الاسم الإنجليزي} للبلاد التي في المكتبة محطات منها.
+    std::map<std::string, std::string> libraryCountries() const;
+
 private:
-    static RadioStation fromJson(const nlohmann::ordered_json& item);
+    // المحطات مقروءة من data_ مرة واحدة حتى يتغير شيء.
+    const std::vector<RadioStation>& cached() const;
+    nlohmann::ordered_json& stationsArray();
 
     std::filesystem::path path_;
-    mutable std::mutex mutex_;
+    mutable std::recursive_mutex mutex_;
     nlohmann::ordered_json data_;
+    mutable std::optional<std::vector<RadioStation>> cache_;
 };
 
 }  // namespace ump

@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <set>
 
 #include "app/logging.h"
+#include "core/radio_categories.h"
 
 namespace ump {
 namespace {
+
+using Lock = std::lock_guard<std::recursive_mutex>;
 
 std::string lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -35,6 +39,7 @@ T value(const nlohmann::ordered_json& item, const char* key, T fallback) {
 RadioLibrary::RadioLibrary(std::filesystem::path path) : path_(std::move(path)) {
     std::ifstream in(path_, std::ios::binary);
     if (!in) {
+        data_ = nlohmann::ordered_json::object();
         return;
     }
     try {
@@ -67,10 +72,33 @@ RadioStation RadioLibrary::fromJson(const nlohmann::ordered_json& item) {
     return s;
 }
 
+nlohmann::ordered_json RadioLibrary::toJson(const RadioStation& s) {
+    // بترتيب حقول Station في النسخة البايثون (asdict)
+    nlohmann::ordered_json item = nlohmann::ordered_json::object();
+    item["uuid"] = s.uuid;
+    item["name"] = s.name;
+    item["url"] = s.url;
+    item["country"] = s.country;
+    item["countrycode"] = s.countrycode;
+    item["language"] = s.language;
+    item["codec"] = s.codec;
+    item["bitrate"] = s.bitrate;
+    item["tags"] = s.tags;
+    item["clickcount"] = s.clickcount;
+    item["ok"] = s.ok;
+    item["source"] = s.source;
+    item["homepage"] = s.homepage;
+    item["changed"] = s.changed;
+    return item;
+}
+
 bool RadioLibrary::save() {
     std::string text;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        Lock lock(mutex_);
+        if (!data_.contains("version")) {
+            data_["version"] = 1;
+        }
         text = data_.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
     }
     std::error_code error;
@@ -87,37 +115,59 @@ bool RadioLibrary::save() {
     return MoveFileExW(temp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
+const std::vector<RadioStation>& RadioLibrary::cached() const {
+    if (!cache_) {
+        std::vector<RadioStation> list;
+        const auto it = data_.find("stations");
+        if (it != data_.end() && it->is_array()) {
+            list.reserve(it->size());
+            for (const auto& item : *it) {
+                if (!item.is_object()) {
+                    continue;
+                }
+                RadioStation station = fromJson(item);
+                if (!station.uuid.empty() && !station.url.empty()) {
+                    list.push_back(std::move(station));
+                }
+            }
+        }
+        cache_ = std::move(list);
+    }
+    return *cache_;
+}
+
+nlohmann::ordered_json& RadioLibrary::stationsArray() {
+    auto& list = data_["stations"];
+    if (!list.is_array()) {
+        list = nlohmann::ordered_json::array();
+    }
+    return list;
+}
+
 std::size_t RadioLibrary::size() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = data_.find("stations");
-    return it != data_.end() && it->is_array() ? it->size() : 0;
+    Lock lock(mutex_);
+    return cached().size();
 }
 
 std::vector<RadioStation> RadioLibrary::stations(const std::string& key) const {
     std::vector<RadioStation> result;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = data_.find("stations");
-        if (it == data_.end() || !it->is_array()) {
-            return result;
-        }
-        const bool collection = !key.empty() && key.rfind(kCollectionPrefix, 0) == 0;
-        for (const auto& item : *it) {
-            if (!item.is_object()) {
-                continue;
-            }
-            RadioStation station = fromJson(item);
-            if (station.uuid.empty() || station.url.empty()) {
-                continue;
-            }
-            if (collection) {
+        Lock lock(mutex_);
+        const auto* category = radio_categories::keyCategory(key);
+        const bool collection = !category && !key.empty() && key.rfind(kCollectionPrefix, 0) == 0;
+        for (const auto& station : cached()) {
+            if (category) {
+                if (!radio_categories::inCategory(station, *category)) {
+                    continue;
+                }
+            } else if (collection) {
                 if (station.source != key.substr(1)) {
                     continue;
                 }
             } else if (!key.empty() && key != kWorld && station.countrycode != key) {
                 continue;
             }
-            result.push_back(std::move(station));
+            result.push_back(station);
         }
     }
     std::stable_sort(result.begin(), result.end(), [](const RadioStation& a, const RadioStation& b) {
@@ -129,14 +179,24 @@ std::vector<RadioStation> RadioLibrary::stations(const std::string& key) const {
     return result;
 }
 
+std::optional<RadioStation> RadioLibrary::get(const std::string& uuid) const {
+    Lock lock(mutex_);
+    for (const auto& station : cached()) {
+        if (station.uuid == uuid) {
+            return station;
+        }
+    }
+    return std::nullopt;
+}
+
 std::vector<RadioStation> RadioLibrary::favorites() const {
+    Lock lock(mutex_);
     std::vector<RadioStation> result;
-    const auto all = stations();
-    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = data_.find("favorites");
     if (it == data_.end() || !it->is_array()) {
         return result;
     }
+    const auto& all = cached();
     for (const auto& uuid : *it) {
         if (!uuid.is_string()) {
             continue;
@@ -163,7 +223,7 @@ bool RadioLibrary::findByUrl(const std::string& url, RadioStation* out) const {
 }
 
 bool RadioLibrary::isFavorite(const std::string& uuid) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    Lock lock(mutex_);
     const auto it = data_.find("favorites");
     if (it == data_.end() || !it->is_array()) {
         return false;
@@ -173,7 +233,10 @@ bool RadioLibrary::isFavorite(const std::string& uuid) const {
 }
 
 void RadioLibrary::setFavorite(const std::string& uuid, bool favorite) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    Lock lock(mutex_);
+    if (favorite && !get(uuid)) {
+        return;  // المفضلة من محطاتي وحدها
+    }
     auto& list = data_["favorites"];
     if (!list.is_array()) {
         list = nlohmann::ordered_json::array();
@@ -193,6 +256,142 @@ void RadioLibrary::setFavorite(const std::string& uuid, bool favorite) {
         kept.push_back(uuid);
     }
     list = kept;
+}
+
+std::size_t RadioLibrary::add(const std::vector<RadioStation>& stations, bool force) {
+    Lock lock(mutex_);
+    std::set<std::string> present;
+    for (const auto& station : cached()) {
+        present.insert(station.uuid);
+    }
+    auto& removed = data_["removed"];
+    if (!removed.is_array()) {
+        removed = nlohmann::ordered_json::array();
+    }
+    std::set<std::string> removedSet;
+    for (const auto& item : removed) {
+        if (item.is_string()) {
+            removedSet.insert(item.get<std::string>());
+        }
+    }
+    auto& list = stationsArray();
+    std::size_t added = 0;
+    bool restored = false;
+    for (const auto& station : stations) {
+        if (station.uuid.empty() || station.url.empty() || present.count(station.uuid)) {
+            continue;
+        }
+        if (removedSet.count(station.uuid)) {
+            if (!force) {
+                continue;
+            }
+            removedSet.erase(station.uuid);
+            restored = true;
+        }
+        list.push_back(toJson(station));
+        present.insert(station.uuid);
+        ++added;
+    }
+    if (restored) {
+        removed = nlohmann::ordered_json::array();
+        for (const auto& uuid : removedSet) {
+            removed.push_back(uuid);
+        }
+    }
+    if (added) {
+        cache_.reset();
+    }
+    return added;
+}
+
+void RadioLibrary::remove(const std::string& uuid) {
+    Lock lock(mutex_);
+    auto& list = stationsArray();
+    bool found = false;
+    nlohmann::ordered_json kept = nlohmann::ordered_json::array();
+    for (auto& item : list) {
+        if (item.is_object() && item.value("uuid", std::string()) == uuid) {
+            found = true;
+            continue;
+        }
+        kept.push_back(std::move(item));
+    }
+    if (!found) {
+        return;
+    }
+    list = std::move(kept);
+    cache_.reset();
+    auto& removed = data_["removed"];
+    if (!removed.is_array()) {
+        removed = nlohmann::ordered_json::array();
+    }
+    std::set<std::string> removedSet;
+    for (const auto& item : removed) {
+        if (item.is_string()) {
+            removedSet.insert(item.get<std::string>());
+        }
+    }
+    removedSet.insert(uuid);
+    removed = nlohmann::ordered_json::array();
+    for (const auto& item : removedSet) {  // مرتبة كما تحفظها النسخة البايثون
+        removed.push_back(item);
+    }
+    setFavorite(uuid, false);
+}
+
+bool RadioLibrary::isLoaded(const std::string& key) const {
+    Lock lock(mutex_);
+    const auto it = data_.find("loaded");
+    return it != data_.end() && it->is_object() && it->contains(key);
+}
+
+void RadioLibrary::markLoaded(const std::string& key, double when) {
+    Lock lock(mutex_);
+    auto& loaded = data_["loaded"];
+    if (!loaded.is_object()) {
+        loaded = nlohmann::ordered_json::object();
+    }
+    loaded[key] = when;
+}
+
+std::pair<std::vector<RadioCountry>, double> RadioLibrary::countries() const {
+    Lock lock(mutex_);
+    std::vector<RadioCountry> result;
+    const auto it = data_.find("countries");
+    if (it != data_.end() && it->is_array()) {
+        for (const auto& item : *it) {
+            if (!item.is_array() || item.size() != 3) {
+                continue;
+            }
+            try {
+                result.emplace_back(item[0].get<std::string>(), item[1].get<std::string>(),
+                                    item[2].get<long long>());
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    return {result, value<double>(data_, "countries_time", 0.0)};
+}
+
+void RadioLibrary::setCountries(const std::vector<RadioCountry>& countries, double when) {
+    Lock lock(mutex_);
+    auto list = nlohmann::ordered_json::array();
+    for (const auto& [code, name, count] : countries) {
+        list.push_back(nlohmann::ordered_json::array({code, name, count}));
+    }
+    data_["countries"] = std::move(list);
+    data_["countries_time"] = when;
+}
+
+std::map<std::string, std::string> RadioLibrary::libraryCountries() const {
+    Lock lock(mutex_);
+    std::map<std::string, std::string> result;
+    for (const auto& station : cached()) {
+        if (!station.countrycode.empty()) {
+            result[station.countrycode] = station.country;
+        }
+    }
+    return result;
 }
 
 }  // namespace ump

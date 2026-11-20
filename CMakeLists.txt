@@ -86,6 +86,12 @@ set(UMP_SOURCES
     src/core/history.cpp
     src/core/media_analysis.cpp
     src/core/radio_library.cpp
+    src/core/arabic_text.cpp
+    src/core/radio_query.cpp
+    src/core/radio_links.cpp
+    src/core/radio_categories.cpp
+    src/core/http_client.cpp
+    src/core/radio_sources.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
@@ -94,6 +100,7 @@ set(UMP_SOURCES
     src/gui/equalizer_dialog.cpp
     src/gui/sleep_timer_dialog.cpp
     src/gui/history_dialog.cpp
+    src/gui/radio_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/accessibility/announcer.cpp
@@ -110,7 +117,7 @@ target_link_libraries(UniversalMediaPlayer PRIVATE
     wx::core wx::base wx::html wx::adv wx::aui wx::propgrid wx::richtext wx::xml
     nlohmann_json::nlohmann_json
     ${FFMPEG_LIBRARIES}
-    ws2_32 bcrypt shell32 ole32 oleaut32 uuid winmm
+    ws2_32 winhttp bcrypt shell32 ole32 oleaut32 uuid winmm
 )
 
 if(UMP_HAVE_VLC)

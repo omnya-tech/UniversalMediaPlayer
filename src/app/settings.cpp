@@ -199,6 +199,33 @@ void Settings::setText(const char* key, const std::string& value) {
     dirty_ = true;
 }
 
+void Settings::setNull(const char* key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_[key] = nullptr;
+    dirty_ = true;
+}
+
+std::vector<std::string> Settings::textList(const char* key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> result;
+    const auto it = data_.find(key);
+    if (it == data_.end() || !it->is_array()) {
+        return result;
+    }
+    for (const auto& item : *it) {
+        if (item.is_string()) {
+            result.push_back(item.get<std::string>());
+        }
+    }
+    return result;
+}
+
+bool Settings::hasList(const char* key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = data_.find(key);
+    return it != data_.end() && it->is_array();
+}
+
 void Settings::setFlag(const char* key, bool value) {
     std::lock_guard<std::mutex> lock(mutex_);
     data_[key] = value;

@@ -121,6 +121,11 @@ public:
     void setText(const char* key, const std::string& value);
     void setFlag(const char* key, bool value);
     void setNumber(const char* key, long long value);
+    // null في الملف (قيمة None عند النسخة البايثون).
+    void setNull(const char* key);
+    // قائمة نصوص من الملف، وهل المفتاح قائمة أصلًا.
+    std::vector<std::string> textList(const char* key) const;
+    bool hasList(const char* key) const;
 
     // اختصار غيّره المستخدم من خيارات النسخة البايثون (custom_shortcuts)،
     // أو "" إن لم يغيّره.

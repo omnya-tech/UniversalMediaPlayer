@@ -1,0 +1,31 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "core/radio_library.h"
+
+// مجالات المحطات، والإذاعات الرسمية والخاصة (core/radio_categories.py).
+namespace ump::radio_categories {
+
+constexpr const char* kPrefix = "#";
+
+struct Category {
+    std::string id;
+    std::vector<std::string> tags;         // وسوم الدليل، الأولى تُطلب أولًا
+    std::vector<std::string> words;        // كلمات في الاسم أو الوسوم بعد التطبيع
+    std::vector<std::string> collections;  // مصادر كاملة من هذا المجال
+};
+
+const std::vector<Category>& categories();
+std::string categoryKey(const std::string& id);
+// المجال من مفتاح («#quran»)، أو nullptr.
+const Category* keyCategory(const std::string& key);
+bool inCategory(const RadioStation& station, const Category& category);
+
+bool isOfficial(const RadioStation& station);
+// «all» و«official» و«private».
+const std::vector<std::string>& kinds();
+bool ofKind(const RadioStation& station, const std::string& kind);
+
+}  // namespace ump::radio_categories

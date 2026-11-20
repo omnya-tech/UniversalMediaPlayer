@@ -25,6 +25,7 @@
 #include "core/engine.h"
 #include "core/playlist.h"
 #include "gui/dialogs.h"
+#include "gui/radio_dialog.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
 wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
@@ -34,7 +35,7 @@ wxDECLARE_EVENT(EVT_UMP_IPC_OPEN, wxThreadEvent);
 // العلوي، ومساحة الفيديو أو الخلفية، وشريط الوقت والأزرار والصوت، وشريط
 // الحالة بثلاث خانات، والقوائم كلها بترتيبها واختصاراتها. ما لم يُنقل بعد
 // من المزايا يظهر في القوائم ويقول ذلك عند اختياره.
-class MainWindow : public wxFrame, public PlaylistHost {
+class MainWindow : public wxFrame, public PlaylistHost, public RadioHost {
 public:
     MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& i18n,
                ump::Announcer& announcer);
@@ -64,6 +65,21 @@ public:
     std::string hostDisplayName(const std::string& entry) const override;
     bool hostSavePlaylistAs(wxWindow* parent) override;
     bool hostOpenPlaylistFile(wxWindow* parent) override;
+
+    // RadioHost
+    ump::I18n& radioI18n() override { return i18n_; }
+    ump::Settings& radioSettings() override { return settings_; }
+    ump::RadioLibrary& radioStations() override { return radioLibrary(); }
+    std::string radioLiveUrl() const override { return liveUrl(); }
+    bool radioIsPlaying(const std::string& url) const override;
+    void radioPlay(const ump::RadioStation& station, const std::vector<ump::RadioStation>& ring) override {
+        playRadioStation(station, ring);
+    }
+    void radioStopPlayback() override { stopPlayback(); }
+    void radioStopCurrent() override { stopRadio(); }
+    void radioCopyLink(const ump::RadioStation& station) override { copyLink(station.url, station.name); }
+    void radioAnnounce(const std::string& text) override { announce(text, {}, true); }
+    void radioNotPorted(const std::string& feature) override;
 
 private:
     enum {
@@ -254,6 +270,10 @@ private:
     void cycleFavorite(int step);
     void stopRadio();
     void copyRadioLink();
+    void copyLink(const std::string& url, const std::string& name);
+    void configureRadioSources();
+    void showRadioDialog();
+    void showRadioSearch();
     void pollStreamTitle();
     void announceStreamTitle();
     void handleEnded();
