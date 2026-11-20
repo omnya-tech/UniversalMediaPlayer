@@ -15,6 +15,7 @@
 
 #include "core/chapters.h"
 #include "core/history.h"
+#include "core/subtitles.h"
 
 #include "accessibility/announcer.h"
 #include "app/i18n.h"
@@ -182,6 +183,23 @@ private:
     void recordHistory(const std::string& path, bool stream);
     void showHistory();
     void openHistoryEntry(const ump::HistoryEntry& entry);
+
+    // تكرار جزء (gui/loop_skip_mixin.py).
+    bool canLoop() const;
+    void resetLoop();
+    void loopStart();
+    void loopEnd();
+    void loopClear();
+    void setLoopCount(int count);
+    std::string loopTimesText(int count) const;
+    void watchLoop(double position);
+
+    // قراءة الترجمة (gui/subtitles_mixin.py).
+    void loadSubtitles(const std::string& path);
+    void applySubtitles(const std::string& path, std::vector<ump::Cue> cues);
+    void watchSubtitles(double position);
+    void toggleReadSubtitles();
+    void repeatSubtitle();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -280,6 +298,17 @@ private:
     int sleepFadeFrom_ = -1;  // الصوت قبل الخفض، أو -1
 
     ump::ListeningHistory history_;
+
+    std::optional<double> loopStart_;
+    std::optional<std::pair<double, double>> loop_;
+    int loopDone_ = 0;
+    std::vector<wxMenuItem*> loopCountItems_;
+    wxMenuItem* readSubtitlesItem_ = nullptr;
+
+    std::vector<ump::Cue> cues_;
+    std::string subtitlesPath_;
+    std::optional<int> lastCueIndex_;
+    std::string lastCueText_;
 
     std::vector<ump::Chapter> chapters_;
     std::string chaptersPath_;

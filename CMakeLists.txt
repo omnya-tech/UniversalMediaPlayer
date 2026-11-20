@@ -80,6 +80,7 @@ set(UMP_SOURCES
     src/core/equalizer.cpp
     src/core/formats.cpp
     src/core/history.cpp
+    src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
     src/gui/main_window.cpp

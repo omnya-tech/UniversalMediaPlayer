@@ -803,19 +803,22 @@ void MainWindow::buildMenu() {
     addItem(playbackMenu, t("menu_chapters_list"), "chapters_list",
             [this] { showChaptersList(); });
     playbackMenu->AppendSeparator();
-    addPending(playbackMenu, t("menu_read_subtitles"), "subtitles_toggle", wxITEM_CHECK,
-               settings_.flag("read_subtitles", true));
-    addPending(playbackMenu, t("menu_repeat_subtitle"), "subtitle_repeat");
+    readSubtitlesItem_ = addItem(playbackMenu, t("menu_read_subtitles"), "subtitles_toggle",
+                                 [this] { toggleReadSubtitles(); }, wxITEM_CHECK);
+    readSubtitlesItem_->Check(settings_.flag("read_subtitles", true));
+    addItem(playbackMenu, t("menu_repeat_subtitle"), "subtitle_repeat", [this] { repeatSubtitle(); });
     playbackMenu->AppendSeparator();
-    addPending(playbackMenu, t("menu_loop_start"), "loop_start");
-    addPending(playbackMenu, t("menu_loop_end"), "loop_end");
-    addPending(playbackMenu, t("menu_loop_clear"), "loop_clear");
+    addItem(playbackMenu, t("menu_loop_start"), "loop_start", [this] { loopStart(); });
+    addItem(playbackMenu, t("menu_loop_end"), "loop_end", [this] { loopEnd(); });
+    addItem(playbackMenu, t("menu_loop_clear"), "loop_clear", [this] { loopClear(); });
     auto* loopCountMenu = new wxMenu();
+    loopCountItems_.clear();
+    const long long currentCount = settings_.number("loop_repeat_count", 0);
     for (int count : {0, 2, 3, 5, 7, 10}) {  // LOOP_COUNTS
-        const std::string label =
-            count == 0 ? t("loop_forever")
-                       : i18n_.format("loop_times", {{"count", std::to_string(count)}});
-        addPending(loopCountMenu, label, nullptr, wxITEM_NORMAL);
+        wxMenuItem* item = addItem(loopCountMenu, loopTimesText(count), nullptr,
+                                   [this, count] { setLoopCount(count); }, wxITEM_RADIO);
+        item->Check(count == currentCount);
+        loopCountItems_.push_back(item);
     }
     playbackMenu->AppendSubMenu(loopCountMenu, wxU8(t("menu_loop_count")));
     addPending(playbackMenu, t("menu_skip_silence"), "skip_silence", wxITEM_CHECK,
@@ -1143,6 +1146,12 @@ void MainWindow::onTimer(wxTimerEvent&) {
         applyChapters(currentPath_, ump::chapters::normalize(engine_.chapters()));
     }
     watchChapterChange();
+    // بعد قفزة بثانية، ولا أثناء مسك السهم (is_recovering_from_seek).
+    if (state_ == ump::PlayerState::Playing && !holdingSeek_ && nowMillis() - lastSeekMillis_ > 1000) {
+        const double position = effectivePosition();
+        watchSubtitles(position);
+        watchLoop(position);
+    }
     if (++saveTicks_ >= kSaveEveryTicks) {
         saveTicks_ = 0;
         savePosition();
@@ -1661,7 +1670,9 @@ void MainWindow::playCurrent(bool announceFile) {
     fileLabel_->SetLabel(wxU8(name));
     fileLabel_->SetName(wxU8(name));
     updateWindowTitle();
+    resetLoop();
     loadChapters(path);
+    loadSubtitles(path);
     applyMediaLayout(!stream &&
                      ump::formats::isVideoExtension(ump::formats::extensionOf(path)));
 
@@ -2468,6 +2479,183 @@ void MainWindow::openHistoryEntry(const ump::HistoryEntry& entry) {
     } else {
         openPath(entry.path);
     }
+}
+
+// ---------------------------------------------------------------- تكرار جزء
+
+bool MainWindow::canLoop() const {
+    return !currentPath_.empty() && !ump::formats::isStreamUrl(currentPath_) && engine_.length() > 0;
+}
+
+void MainWindow::resetLoop() {
+    loopStart_.reset();
+    loop_.reset();
+    loopDone_ = 0;
+}
+
+std::string MainWindow::loopTimesText(int count) const {
+    return count == 0 ? i18n_.t("loop_forever")
+                      : i18n_.format("loop_times", {{"count", std::to_string(count)}});
+}
+
+void MainWindow::loopStart() {
+    if (!canLoop()) {
+        announce(i18n_.t("loop_not_available"), {}, true);
+        return;
+    }
+    loop_.reset();
+    loopStart_ = effectivePosition();
+    announce(i18n_.format("loop_start_set", {{"time", formatTime(*loopStart_)},
+                                             {"shortcut", shortcutText("loop_end")}}),
+             {}, true);
+}
+
+void MainWindow::loopEnd() {
+    if (!canLoop()) {
+        announce(i18n_.t("loop_not_available"), {}, true);
+        return;
+    }
+    if (!loopStart_) {
+        announce(i18n_.format("loop_need_start", {{"shortcut", shortcutText("loop_start")}}), {}, true);
+        return;
+    }
+    const double end = effectivePosition();
+    if (end <= *loopStart_ + 0.5) {
+        announce(i18n_.t("loop_end_before_start"), {}, true);
+        return;
+    }
+    loop_ = std::make_pair(*loopStart_, end);
+    loopDone_ = 0;
+    const int count = static_cast<int>(settings_.number("loop_repeat_count", 0));
+    announce(i18n_.format("loop_set", {{"start", formatTime(loop_->first)},
+                                       {"end", formatTime(end)},
+                                       {"times", loopTimesText(count)}}),
+             {}, true);
+    performSeek(loop_->first);
+}
+
+void MainWindow::loopClear() {
+    if (!loop_ && !loopStart_) {
+        announce(i18n_.t("loop_none"), {}, true);
+        return;
+    }
+    resetLoop();
+    announce(i18n_.t("loop_cleared"), {}, true);
+}
+
+void MainWindow::setLoopCount(int count) {
+    settings_.setNumber("loop_repeat_count", count);
+    settings_.save();
+    announce(i18n_.format("loop_count_set", {{"times", loopTimesText(count)}}), {}, true);
+}
+
+void MainWindow::watchLoop(double position) {
+    // نهاية الجزء ترجع لبدايته.
+    if (!loop_) {
+        return;
+    }
+    const auto [start, end] = *loop_;
+    if (position < start - 1.0 || position > end + 1.5) {
+        // قفز بنفسه بعيدًا عن الجزء
+        resetLoop();
+        announce(i18n_.t("loop_cleared"));
+        return;
+    }
+    if (position < end) {
+        return;
+    }
+    ++loopDone_;
+    const int total = static_cast<int>(settings_.number("loop_repeat_count", 0));
+    if (total && loopDone_ >= total) {
+        resetLoop();
+        announce(i18n_.t("loop_finished"), "announce_playback_state");
+        return;
+    }
+    performSeek(start);
+    if (total) {
+        announce(i18n_.format("loop_round", {{"number", std::to_string(loopDone_ + 1)},
+                                             {"total", std::to_string(total)}}));
+    }
+}
+
+// ------------------------------------------------------------------ الترجمة
+
+void MainWindow::loadSubtitles(const std::string& path) {
+    cues_.clear();
+    subtitlesPath_ = path;
+    lastCueIndex_.reset();
+    lastCueText_.clear();
+    if (ump::formats::isStreamUrl(path)) {
+        return;
+    }
+    // في خيط خلفي مثل الفصول، فلا يتأخر بدء التشغيل.
+    const auto alive = alive_;
+    const auto media = ump::paths::pathFromUtf8(path);
+    std::thread([this, alive, path, media] {
+        auto cues = ump::subtitles::loadExternal(media);
+        if (*alive) {
+            CallAfter([this, alive, path, cues = std::move(cues)]() mutable {
+                if (*alive) {
+                    applySubtitles(path, std::move(cues));
+                }
+            });
+        }
+    }).detach();
+}
+
+void MainWindow::applySubtitles(const std::string& path, std::vector<ump::Cue> cues) {
+    // ملف آخر فُتح أثناء القراءة: سطور القديم لا تخص الجديد.
+    if (closing_ || path != subtitlesPath_ || path != currentPath_) {
+        return;
+    }
+    cues_ = std::move(cues);
+    lastCueIndex_ = ump::subtitles::cueIndexAt(cues_, effectivePosition());
+    if (!cues_.empty()) {
+        const char* key = settings_.flag("read_subtitles", true) ? "subtitles_found_reading"
+                                                                  : "subtitles_found_silent";
+        announce(i18n_.format(key, {{"shortcut", shortcutText("subtitles_toggle")}}),
+                 "announce_file_info");
+    }
+}
+
+void MainWindow::watchSubtitles(double position) {
+    // سطر جديد بدأ يُقرأ.
+    if (cues_.empty()) {
+        return;
+    }
+    const auto index = ump::subtitles::cueIndexAt(cues_, position);
+    if (!index || index == lastCueIndex_) {
+        if (!index) {
+            lastCueIndex_.reset();
+        }
+        return;
+    }
+    lastCueIndex_ = index;
+    lastCueText_ = cues_[static_cast<std::size_t>(*index)].text;
+    // بلا force: Ctrl+Alt+A يُسكت الترجمة مع كل الإعلانات كما يَعِد.
+    if (settings_.flag("read_subtitles", true)) {
+        announce(lastCueText_);
+    }
+}
+
+void MainWindow::toggleReadSubtitles() {
+    const bool enabled = !settings_.flag("read_subtitles", true);
+    settings_.setFlag("read_subtitles", enabled);
+    settings_.save();
+    if (readSubtitlesItem_) {
+        readSubtitlesItem_->Check(enabled);
+    }
+    announce(i18n_.t(enabled ? "subtitles_on" : "subtitles_off"), {}, true);
+}
+
+void MainWindow::repeatSubtitle() {
+    if (cues_.empty()) {
+        announce(i18n_.t("subtitles_none"), {}, true);
+        return;
+    }
+    const auto index = ump::subtitles::cueIndexAt(cues_, effectivePosition());
+    const std::string text = index ? cues_[static_cast<std::size_t>(*index)].text : lastCueText_;
+    announce(text.empty() ? i18n_.t("subtitles_no_line") : text, {}, true);
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
