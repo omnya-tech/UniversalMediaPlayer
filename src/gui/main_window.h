@@ -150,6 +150,15 @@ private:
     void announceCurrentChapter();
     void showChaptersList();
     void watchChapterChange();
+
+    // المعادل (gui/equalizer_mixin.py).
+    std::optional<ump::Engine::Equalizer> equalizerValuesFor(const std::string& mode) const;
+    void restoreEqualizer();
+    void applyEqualizerMode(std::string mode, bool announce);
+    void cycleEqualizer(int step);
+    void showEqualizer();
+    // الاختصار كما يُكتب في الرسائل («Shift + Q»).
+    std::string shortcutText(const char* id) const;
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,

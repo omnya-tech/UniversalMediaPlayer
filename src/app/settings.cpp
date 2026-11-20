@@ -9,6 +9,7 @@
 
 #include "app/logging.h"
 #include "app/paths.h"
+#include "core/equalizer.h"
 
 namespace ump {
 namespace {
@@ -562,6 +563,57 @@ void Settings::clearBookmarks(const std::string& path) {
         all->erase(path);
         dirty_ = true;
     }
+}
+
+// ------------------------------------------------------------------- المعادل
+
+std::string Settings::equalizerMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string mode = stringValue("equalizer_mode", equalizer::kModeOff);
+    return equalizer::isValidMode(mode) ? mode : equalizer::kModeOff;
+}
+
+void Settings::setEqualizerMode(const std::string& mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_["equalizer_mode"] = equalizer::isValidMode(mode) ? mode : equalizer::kModeOff;
+    dirty_ = true;
+}
+
+std::pair<double, std::vector<double>> Settings::equalizerCustom() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    double preamp = 0.0;
+    const auto p = data_.find("equalizer_custom_preamp");
+    if (p != data_.end() && p->is_number()) {
+        preamp = equalizer::clampGain(p->get<double>());
+    }
+    std::vector<double> bands;
+    const auto b = data_.find("equalizer_custom_bands");
+    if (b != data_.end() && b->is_array()) {
+        for (const auto& value : *b) {
+            if (static_cast<int>(bands.size()) >= equalizer::kBandCount) {
+                break;
+            }
+            bands.push_back(value.is_number() ? equalizer::clampGain(value.get<double>()) : 0.0);
+        }
+    }
+    bands.resize(equalizer::kBandCount, 0.0);
+    return {preamp, bands};
+}
+
+void Settings::setEqualizerCustom(double preamp, const std::vector<double>& bands) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_["equalizer_custom_preamp"] = equalizer::clampGain(preamp);
+    auto values = nlohmann::ordered_json::array();
+    for (int i = 0; i < equalizer::kBandCount; ++i) {
+        values.push_back(i < static_cast<int>(bands.size()) ? equalizer::clampGain(bands[i]) : 0.0);
+    }
+    data_["equalizer_custom_bands"] = values;
+    dirty_ = true;
+}
+
+bool Settings::hasEqualizerCustom() const {
+    const auto [preamp, bands] = equalizerCustom();
+    return preamp != 0.0 || std::any_of(bands.begin(), bands.end(), [](double v) { return v != 0.0; });
 }
 
 std::optional<WindowGeometry> Settings::windowGeometry() const {

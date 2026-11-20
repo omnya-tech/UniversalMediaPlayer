@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,15 @@ public:
 
     double rate() const;
     void setRate(double rate);
+    // المعادل (PlayerEngine.set_equalizer): لا شيء يطفيه، وإلا التضخيم
+    // المسبق وقيم النطاقات بالديسيبل. يُطبَّق على كل ملف يُفتح بعده.
+    struct Equalizer {
+        double preamp = 0.0;
+        std::vector<double> bands;
+    };
+    void setEqualizer(const std::optional<Equalizer>& equalizer);
+    // قيم نمط جاهز من libvlc بترتيبه (get_equalizer_preset_values).
+    std::optional<Equalizer> presetValues(int index) const;
 
     void setStateHandler(StateHandler handler);
     void setErrorHandler(ErrorHandler handler);

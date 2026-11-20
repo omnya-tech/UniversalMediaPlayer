@@ -70,6 +70,9 @@ struct Engine::Impl {
     std::atomic<int> volume{100};
     std::atomic<bool> muted{false};
     std::atomic<float> rate{1.0f};
+    std::optional<Engine::Equalizer> equalizer;  // تحت apiMutex
+
+    void applyEqualizerLocked();
 
     std::mutex apiMutex;
     std::mutex handlerMutex;
@@ -354,6 +357,7 @@ bool Engine::open(const std::string& mrl, double startSeconds) {
     libvlc_video_set_mouse_input(impl_->player, 0);
     libvlc_audio_set_volume(impl_->player, impl_->volume.load());
     libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
+    impl_->applyEqualizerLocked();
 
     impl_->setState(PlayerState::Opening);
     if (libvlc_media_player_play(impl_->player) != 0) {
@@ -543,6 +547,57 @@ double Engine::rate() const {
     return impl_->rate.load();
 }
 
+void Engine::Impl::applyEqualizerLocked() {
+    if (!player) {
+        return;
+    }
+    if (!equalizer) {
+        libvlc_media_player_set_equalizer(player, nullptr);
+        return;
+    }
+    libvlc_equalizer_t* eq = libvlc_audio_equalizer_new();
+    if (!eq) {
+        return;
+    }
+    libvlc_audio_equalizer_set_preamp(eq, static_cast<float>(equalizer->preamp));
+    const unsigned count = libvlc_audio_equalizer_get_band_count();
+    for (unsigned i = 0; i < count && i < equalizer->bands.size(); ++i) {
+        libvlc_audio_equalizer_set_amp_at_index(eq, static_cast<float>(equalizer->bands[i]), i);
+    }
+    // libvlc يأخذ نسخة من القيم، فالكائن يُحرَّر بعدها مباشرة.
+    libvlc_media_player_set_equalizer(player, eq);
+    libvlc_audio_equalizer_release(eq);
+}
+
+void Engine::setEqualizer(const std::optional<Equalizer>& equalizer) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->equalizer = equalizer;
+    impl_->applyEqualizerLocked();
+}
+
+std::optional<Engine::Equalizer> Engine::presetValues(int index) const {
+    // libvlc.dll محمّل تحميلًا مؤجّلًا: لا نداء قبل أن يجهز المحرك.
+    if (!available()) {
+        return std::nullopt;
+    }
+    if (index < 0 || static_cast<unsigned>(index) >= libvlc_audio_equalizer_get_preset_count()) {
+        return std::nullopt;
+    }
+    libvlc_equalizer_t* eq = libvlc_audio_equalizer_new_from_preset(static_cast<unsigned>(index));
+    if (!eq) {
+        return std::nullopt;
+    }
+    Equalizer values;
+    values.preamp = libvlc_audio_equalizer_get_preamp(eq);
+    const unsigned count = libvlc_audio_equalizer_get_band_count();
+    for (unsigned i = 0; i < count; ++i) {
+        values.bands.push_back(libvlc_audio_equalizer_get_amp_at_index(eq, i));
+    }
+    libvlc_audio_equalizer_release(eq);
+    return values;
+}
+
 void Engine::setRate(double rate) {
     if (!impl_) return;
     const double value = std::clamp(rate, kMinRate, kMaxRate);
@@ -610,6 +665,8 @@ bool Engine::muted() const { return false; }
 void Engine::setMuted(bool) {}
 double Engine::rate() const { return 1.0; }
 void Engine::setRate(double) {}
+void Engine::setEqualizer(const std::optional<Equalizer>&) {}
+std::optional<Engine::Equalizer> Engine::presetValues(int) const { return std::nullopt; }
 void Engine::setStateHandler(StateHandler) {}
 void Engine::setErrorHandler(ErrorHandler) {}
 void Engine::setLengthHandler(LengthHandler) {}

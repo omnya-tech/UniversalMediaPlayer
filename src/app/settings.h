@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -90,6 +91,14 @@ public:
     bool renameBookmark(const std::string& path, double seconds, const std::string& name);
     bool removeBookmark(const std::string& path, double seconds);
     void clearBookmarks(const std::string& path);
+
+    // المعادل (equalizer_mode وequalizer_custom_preamp/bands).
+    std::string equalizerMode() const;
+    void setEqualizerMode(const std::string& mode);
+    // (التضخيم المسبق، عشر قيم) صالحة ومحصورة في الحدود دائمًا.
+    std::pair<double, std::vector<double>> equalizerCustom() const;
+    void setEqualizerCustom(double preamp, const std::vector<double>& bands);
+    bool hasEqualizerCustom() const;
 
     std::optional<WindowGeometry> windowGeometry() const;
     void setWindowGeometry(const WindowGeometry& geometry);

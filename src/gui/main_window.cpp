@@ -27,7 +27,9 @@
 #include "app/logging.h"
 #include "app/paths.h"
 #include "app/shortcuts.h"
+#include "core/equalizer.h"
 #include "core/formats.h"
+#include "gui/equalizer_dialog.h"
 #include "gui/player_icons.h"
 #include "gui/theme.h"
 
@@ -417,6 +419,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
     timer_.Start(kTimerMilliseconds);
 
     registerGlobalMediaKeys();
+    restoreEqualizer();
     enforceFocuslessBehavior();
     restoreGeometry();
     ump::logging::info("النافذة الرئيسية جاهزة");
@@ -814,9 +817,10 @@ void MainWindow::buildMenu() {
 
     // ----------------------------------------------------------------- الصوت
     auto* audioMenu = new wxMenu();
-    addPending(audioMenu, t("menu_equalizer"), "equalizer");
-    addPending(audioMenu, t("menu_equalizer_next"), "equalizer_next");
-    addPending(audioMenu, t("menu_equalizer_previous"), "equalizer_previous");
+    addItem(audioMenu, t("menu_equalizer"), "equalizer", [this] { showEqualizer(); });
+    addItem(audioMenu, t("menu_equalizer_next"), "equalizer_next", [this] { cycleEqualizer(1); });
+    addItem(audioMenu, t("menu_equalizer_previous"), "equalizer_previous",
+            [this] { cycleEqualizer(-1); });
     audioMenu->AppendSeparator();
     // الأجهزة تُملأ عند فتح القائمة في النسخة البايثون؛ هنا عنصر واحد يقول
     // إن الميزة لم تُنقل بعد.
@@ -2108,6 +2112,91 @@ void MainWindow::watchChapterChange() {
     }
     lastChapterIndex_ = index;
     announce(chapterText(*index), "announce_chapter_change");
+}
+
+// ------------------------------------------------------------------- المعادل
+
+std::optional<ump::Engine::Equalizer> MainWindow::equalizerValuesFor(const std::string& mode) const {
+    if (mode == ump::equalizer::kModeOff) {
+        return std::nullopt;
+    }
+    if (mode == ump::equalizer::kModeCustom) {
+        auto [preamp, bands] = settings_.equalizerCustom();
+        return ump::Engine::Equalizer{preamp, std::move(bands)};
+    }
+    return engine_.presetValues(ump::equalizer::presetIndex(mode));
+}
+
+void MainWindow::restoreEqualizer() {
+    // يرجّع المعادل المحفوظ عند فتح البرنامج.
+    const std::string mode = settings_.equalizerMode();
+    if (mode != ump::equalizer::kModeOff) {
+        engine_.setEqualizer(equalizerValuesFor(mode));
+    }
+}
+
+void MainWindow::applyEqualizerMode(std::string mode, bool speak) {
+    const auto values = equalizerValuesFor(mode);
+    engine_.setEqualizer(values);
+    if (!values && mode != ump::equalizer::kModeOff) {
+        mode = ump::equalizer::kModeOff;  // VLC غير متاح: لا يُحفظ نمط غير مطبَّق
+    }
+    settings_.setEqualizerMode(mode);
+    settings_.save();
+    if (speak) {
+        announce(i18n_.format("announce_equalizer_mode", {{"name", i18n_.t("eq_mode_" + mode)}}),
+                 "announce_equalizer");
+    }
+}
+
+void MainWindow::cycleEqualizer(int step) {
+    applyEqualizerMode(ump::equalizer::cycleMode(settings_.equalizerMode(), step,
+                                                 settings_.hasEqualizerCustom()),
+                       true);
+}
+
+std::string MainWindow::shortcutText(const char* id) const {
+    std::string combo = ump::shortcuts::current(id, settings_);
+    std::string text;
+    for (char c : combo) {
+        if (c == '+') {
+            text += " + ";
+        } else {
+            text.push_back(c);
+        }
+    }
+    return text;
+}
+
+void MainWindow::showEqualizer() {
+    const std::string original = settings_.equalizerMode();
+    auto [preamp, bands] = settings_.equalizerCustom();
+    std::string chosenMode;
+    ump::Engine::Equalizer custom;
+    bool accepted = false;
+    {
+        EqualizerDialog dialog(
+            this, i18n_, original, ump::Engine::Equalizer{preamp, std::move(bands)},
+            [this](const std::string& mode) {
+                return engine_.presetValues(ump::equalizer::presetIndex(mode));
+            },
+            [this](const EqualizerDialog::Values& values) { engine_.setEqualizer(values); },
+            shortcutText("equalizer_next"), shortcutText("equalizer_previous"));
+        if (dialog.ShowModal() == wxID_OK) {
+            accepted = true;
+            chosenMode = dialog.mode();
+            custom = dialog.customValues();
+        }
+    }
+    SetFocus();
+    if (accepted) {
+        if (chosenMode == ump::equalizer::kModeCustom) {
+            settings_.setEqualizerCustom(custom.preamp, custom.bands);
+        }
+        applyEqualizerMode(chosenMode, true);
+    } else {
+        applyEqualizerMode(original, false);  // الإلغاء يرجّع ما كان
+    }
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
