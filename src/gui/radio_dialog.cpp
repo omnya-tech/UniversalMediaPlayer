@@ -193,9 +193,14 @@ RadioDialog::RadioDialog(wxWindow* parent, RadioHost& host)
     addFavoriteButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { addFavorite(); });
     removeStationButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { removeStation(); });
     removeFavoriteButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { removeFavorite(); });
-    // الحفظ في الخلفية لم يُنقل بعد
-    backgroundButton_->Bind(wxEVT_BUTTON,
-                            [this](wxCommandEvent&) { host_.radioNotPorted(i18n_.t("radio_btn_background")); });
+    // الرجوع في البث: محطة تُحفظ ولو لم تُسمع
+    backgroundButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (const auto* station = selectedStation()) {
+            const auto copy = *station;
+            host_.radioToggleBackground(copy);
+            refreshButtons();
+        }
+    });
     trackerButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         host_.radioOpenTracker();
         // المتتبع ربما غيّر المحطات أو أضاف
@@ -492,6 +497,10 @@ void RadioDialog::refreshButtons() {
     }
     playFavoriteButton_->Enable(hasFavorite);
     removeFavoriteButton_->Enable(hasFavorite);
+    const auto* station = selectedStation();
+    setLabelIfChanged(backgroundButton_, i18n_.t(station && host_.radioIsBackground(station->url)
+                                                     ? "radio_btn_background_stop"
+                                                     : "radio_btn_background"));
     refreshPlayButtons();
 }
 

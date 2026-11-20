@@ -129,6 +129,7 @@ public:
     void setTextList(const char* key, const std::vector<std::string>& values);
     // القيمة كما في الملف (null لو غائبة)، للقيم المركّبة.
     nlohmann::ordered_json jsonValue(const char* key) const;
+    void setJsonValue(const char* key, const nlohmann::ordered_json& value);
 
     // اختصار غيّره المستخدم من خيارات النسخة البايثون (custom_shortcuts)،
     // أو "" إن لم يغيّره.

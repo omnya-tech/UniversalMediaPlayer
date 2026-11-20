@@ -9,12 +9,15 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "core/chapters.h"
 #include "core/history.h"
+#include "core/radio_capture.h"
 #include "core/radio_library.h"
 #include "core/media_analysis.h"
 #include "core/subtitles.h"
@@ -86,6 +89,10 @@ public:
         radioProgressListener_ = std::move(listener);
     }
     void radioOpenTracker() override;
+    bool radioIsBackground(const std::string& url) const override { return isBackgroundStation(url); }
+    void radioToggleBackground(const ump::RadioStation& station) override {
+        toggleBackgroundStation(station.url, station.name);
+    }
 
 private:
     enum {
@@ -281,6 +288,67 @@ private:
     void showRadioDialog();
     void showRadioSearch();
     void showRadioSettings();
+
+    // الرجوع في البث والحفظ في الخلفية والتسجيل (gui/main_window_capture.cpp).
+    struct TimeshiftState {
+        std::string url;
+        std::string name;
+    };
+    struct Recording {
+        std::shared_ptr<ump::radio_capture::StreamCapture> capture;
+        std::string name;
+    };
+    struct Clip {
+        std::string url;
+        std::vector<std::pair<double, double>> ranges;
+        std::optional<double> start;
+    };
+    std::filesystem::path timeshiftRoot() const;
+    std::filesystem::path stationFolderFor(const std::string& url) const;
+    std::string liveName();
+    std::filesystem::path radioRecordingsFolder(const std::string& name);
+    std::filesystem::path radioRecordBase(const std::string& name, double when);
+    std::string recordingUrl(const std::string& url);
+    bool guardDiskSpace();
+    void ensureCapture(const std::string& url, const std::string& name);
+    void stopCapture(const std::string& url, bool wait);
+    void startBackgroundCaptures();
+    void pruneTimeshift();
+    void stopAllCaptures();
+    bool isBackgroundStation(const std::string& url) const;
+    void toggleBackgroundStation(const std::string& url, const std::string& name);
+    bool isTimeshiftPath(const std::string& path) const;
+    void onMediaOpened(const std::string& path, bool stream);
+    bool isCapturing(const std::string& url) const;
+    std::vector<ump::radio_capture::Segment> timeshiftSegments(const std::string& url) const;
+    void timeshiftPlay(const std::string& url, const std::string& name, double when, bool announceIt);
+    std::string takeReturningLive();
+    double takeTimeshiftOffset();
+    void timeshiftGoLive(std::string url = {}, std::string name = {});
+    std::optional<double> currentSegmentStart() const;
+    bool timeshiftSeek(double delta, bool announceIt);
+    void timeshiftContinue();
+    void announceTimeshift(double when);
+    bool timeshiftTimeStatus();
+    void toggleRadioRecording();
+    void stopRadioRecording(const std::string& url);
+    void convertRecording(const std::filesystem::path& path, const std::string& name);
+    void showRadioRecordings();
+    void syncRecordingMenu();
+    double broadcastNow();
+    bool canClip() const;
+    bool marksClip() const;
+    double clipMoment();
+    Clip* clipForStation();
+    void clipMarkStart();
+    void clipMarkEnd();
+    bool clipClear();
+    void saveRangesInBackground(
+        std::vector<std::pair<std::filesystem::path, std::vector<std::pair<double, double>>>> jobs, double waitUntil,
+        std::function<void(std::vector<std::filesystem::path>)> done);
+    void saveMarkedClip(const std::string& url);
+    void onSavePast();
+    void showTimeshiftDialog();
     void setRadioEnabled(bool enabled, bool announceChange);
     void radioCheckIfDue(bool atStartup);
     void radioCheckDone(const nlohmann::ordered_json& report, bool failed, bool automatic);
@@ -366,6 +434,19 @@ private:
     bool radioCheckRunning_ = false;
     std::function<void(const std::string&)> radioProgressListener_;
     wxTimer radioCheckTimer_;
+    std::map<std::string, std::shared_ptr<ump::radio_capture::StreamCapture>> captures_;
+    std::set<std::string> backgroundUrls_;
+    std::string listeningUrl_;
+    std::optional<TimeshiftState> timeshift_;
+    double timeshiftOffset_ = 0;
+    std::string returningLive_;
+    bool diskLow_ = false;
+    std::map<std::string, Recording> recordings_;
+    std::optional<Clip> clip_;
+    wxMenuItem* radioRecordItem_ = nullptr;
+    wxTimer captureStartTimer_;
+    wxTimer pruneTimer_;
+    wxTimer diskTimer_;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

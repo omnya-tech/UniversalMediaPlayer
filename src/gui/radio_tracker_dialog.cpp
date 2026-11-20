@@ -570,7 +570,9 @@ void RadioSettingsDialog::buildTimeshift() {
                          indexOf(kFreeSpaceGb, settings_.number("radio_min_free_gb", 2), 1));
 }
 
-std::string RadioSettingsDialog::recorderFolder() const {
+std::string RadioSettingsDialog::recorderFolder() const { return defaultRecorderFolder(settings_); }
+
+std::string defaultRecorderFolder(const ump::Settings& settings_) {
     // مجلد «التسجيلات» كما تحسبه النسخة البايثون (core/settings.py)
     const std::string custom = settings_.text("recorder_output_folder", "");
     if (!custom.empty()) {

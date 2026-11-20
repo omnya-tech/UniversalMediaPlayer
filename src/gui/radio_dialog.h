@@ -39,6 +39,9 @@ public:
     virtual bool radioCheckRunning() const = 0;
     virtual void radioSetProgressListener(std::function<void(const std::string&)> listener) = 0;
     virtual void radioOpenTracker() = 0;
+    // محطات الحفظ في الخلفية (الرجوع في البث ولو لم تُسمع).
+    virtual bool radioIsBackground(const std::string& url) const = 0;
+    virtual void radioToggleBackground(const ump::RadioStation& station) = 0;
 };
 
 // سطر المحطة: الاسم ثم البلد والصيغة والجودة، و«لا تعمل» إن كانت.

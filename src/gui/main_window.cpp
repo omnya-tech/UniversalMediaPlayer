@@ -444,6 +444,21 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
         radioCheckTimer_.StartOnce(60 * 60 * 1000);
     });
     radioCheckTimer_.StartOnce(20 * 1000);
+    // الحفظ في الخلفية بعد 25 ثانية، والتنظيف بالمدة كل عشر دقائق، والمساحة كل دقيقة
+    captureStartTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { startBackgroundCaptures(); });
+    captureStartTimer_.StartOnce(25 * 1000);
+    pruneTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (!closing_) {
+            pruneTimeshift();
+        }
+    });
+    pruneTimer_.Start(10 * 60 * 1000);
+    diskTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        if (!closing_ && !captures_.empty()) {
+            guardDiskSpace();
+        }
+    });
+    diskTimer_.Start(60 * 1000);
     restoreEqualizer();
     if (const std::string device = settings_.text("audio_device", ""); !device.empty()) {
         engine_.setAudioDevice(device);
@@ -458,6 +473,9 @@ MainWindow::~MainWindow() {
     closing_ = true;
     timer_.Stop();
     radioCheckTimer_.Stop();
+    captureStartTimer_.Stop();
+    pruneTimer_.Stop();
+    diskTimer_.Stop();
     engine_.setStateHandler({});
     engine_.setErrorHandler({});
     engine_.setLengthHandler({});
@@ -733,6 +751,7 @@ void MainWindow::notPorted(const std::string& feature) {
 }
 
 void MainWindow::buildMenu() {
+    radioRecordItem_ = nullptr;
     menuActions_.clear();
     accelerators_.clear();
     nextMenuId_ = ID_MENU_FIRST;
@@ -775,11 +794,13 @@ void MainWindow::buildMenu() {
         addItem(radioMenu, t("menu_favorite_previous"), "favorite_previous",
                 radioGuard([this] { cycleFavorite(-1); }));
         radioMenu->AppendSeparator();
-        addPending(radioMenu, t("menu_timeshift"), "timeshift");
-        addPending(radioMenu, t("menu_go_live"), nullptr);
-        addPending(radioMenu, t("menu_radio_record"), "radio_record", wxITEM_CHECK, false);
-        addPending(radioMenu, t("menu_radio_recordings"), "radio_recordings");
-        addPending(radioMenu, t("menu_save_past"), "save_past");
+        addItem(radioMenu, t("menu_timeshift"), "timeshift", radioGuard([this] { showTimeshiftDialog(); }));
+        addItem(radioMenu, t("menu_go_live"), nullptr, radioGuard([this] { timeshiftGoLive(); }));
+        radioRecordItem_ = addItem(radioMenu, t("menu_radio_record"), "radio_record",
+                                   radioGuard([this] { toggleRadioRecording(); }), wxITEM_CHECK);
+        addItem(radioMenu, t("menu_radio_recordings"), "radio_recordings",
+                radioGuard([this] { showRadioRecordings(); }));
+        addItem(radioMenu, t("menu_save_past"), "save_past", radioGuard([this] { onSavePast(); }));
         addPending(radioMenu, t("menu_radio_schedules"), nullptr);
         radioMenu->AppendSeparator();
         // «ما يُذاع الآن» لأي بث، فلا يتبع تشغيل الراديو.
@@ -1129,6 +1150,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
     }
     closing_ = true;
     *alive_ = false;  // فحص الراديو في الخلفية يتوقف
+    stopAllCaptures();
     if (stopServerCallback) {
         stopServerCallback();
     }
@@ -1254,7 +1276,8 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
         }
         // البث بلا مدة: كل ضغطة قفزة، بلا تقديم متواصل. السهم وحده:
         // المسك يسرّع التقديم (_start_hold_seek). ومع مفتاح مساعد: قفزة.
-        const bool liveStream = ump::formats::isStreamUrl(currentPath_) && engine_.length() <= 0;
+        const bool liveStream =
+            timeshift_.has_value() || (ump::formats::isStreamUrl(currentPath_) && engine_.length() <= 0);
         if (liveStream || !plain) {
             seekRelative(delta);
         } else if (holdingKey_ != key) {
@@ -1351,7 +1374,9 @@ void MainWindow::onEngineState(wxThreadEvent& event) {
     if (!currentPath_.empty() &&
         (state == ump::PlayerState::Playing || state == ump::PlayerState::Paused ||
          state == ump::PlayerState::Stopped || state == ump::PlayerState::Ended)) {
-        announce(i18n_.t(stateKey(state)), "announce_playback_state");
+        if (!(timeshift_ && (state == ump::PlayerState::Ended || state == ump::PlayerState::Stopped))) {
+            announce(i18n_.t(stateKey(state)), "announce_playback_state");
+        }
     }
     if (state == ump::PlayerState::Ended) {
         handleEnded();
@@ -1687,6 +1712,10 @@ void MainWindow::playCurrent(bool announceFile) {
     }
     currentPath_ = path;
     const bool stream = ump::formats::isStreamUrl(path);
+    // مقطع من بث محفوظ: لا يدخل الملفات الأخيرة ولا يُستأنف ولا يُعلن كملف
+    const bool timeshiftSegment = isTimeshiftPath(path);
+    const std::string returningLive = stream ? takeReturningLive() : std::string();
+    onMediaOpened(path, stream);
     if (stream) {
         currentFormat_ = i18n_.t("stream_format");
     } else {
@@ -1701,7 +1730,9 @@ void MainWindow::playCurrent(bool announceFile) {
 
     double start = 0.0;
     bool resumed = false;
-    if (settings_.autoResume() && !stream) {
+    if (timeshiftSegment) {
+        start = takeTimeshiftOffset();
+    } else if (settings_.autoResume() && !stream) {
         const double saved = settings_.positionFor(path);
         if (saved > 1.0) {
             start = settings_.smartRewind() ? std::max(0.0, saved - 5.0) : saved;
@@ -1718,7 +1749,7 @@ void MainWindow::playCurrent(bool announceFile) {
     updateWindowTitle();
     resetLoop();
     stopSilenceAnalysis();
-    if (settings_.flag("skip_silence", false)) {
+    if (settings_.flag("skip_silence", false) && !timeshiftSegment) {
         analyzeSilences(path);
     }
     loadChapters(path);
@@ -1737,14 +1768,19 @@ void MainWindow::playCurrent(bool announceFile) {
         }
         return;
     }
-    settings_.setLastMedia(path);
-    settings_.addRecentFile(path);
-    settings_.save();
-    rebuildRecentMenu();
-    recordHistory(path, stream);
+    if (!timeshiftSegment) {
+        settings_.setLastMedia(path);
+        settings_.addRecentFile(path);
+        settings_.save();
+        rebuildRecentMenu();
+        recordHistory(path, stream);
+    }
     updateInfoLabels();
 
-    if (announceFile) {
+    if (!returningLive.empty()) {
+        // عودة للمباشر من الرجوع في البث: جملة واحدة بدل «تم تحميل الملف»
+        announce(returningLive, {}, true);
+    } else if (announceFile && !timeshiftSegment) {
         announce(i18n_.format("announce_file_loaded", {{"name", name}}), "announce_file_loaded");
         if (playlist_.size() > 1 && playlist_.currentIndex() >= 0) {
             announce(i18n_.format("announce_playlist_position",
@@ -1824,6 +1860,11 @@ void MainWindow::handleEnded() {
     if (currentPath_.empty()) {
         return;
     }
+    // الرجوع في البث: نهاية مقطع تكمل في تاليه
+    if (timeshift_) {
+        timeshiftContinue();
+        return;
+    }
     settings_.clearPosition(currentPath_);
     // مؤقت النوم على «نهاية الملف» يسبق إجراء النهاية العادي: المستخدم طلب
     // التوقف هنا بالذات، والانتقال للملف التالي يخالف طلبه.
@@ -1899,6 +1940,10 @@ void MainWindow::seekRelative(int seconds) {
     if (currentPath_.empty()) {
         return;
     }
+    // بث مباشر أو رجوع فيه: الهدف وقت بث
+    if (timeshiftSeek(seconds, true)) {
+        return;
+    }
     // المدة تُقرأ مرة واحدة.
     const double length = engine_.length();
     endFastSilence();
@@ -1935,6 +1980,11 @@ void MainWindow::seekToStart() {
 
 void MainWindow::seekToNearEnd() {
     if (currentPath_.empty()) {
+        return;
+    }
+    // أثناء الرجوع في البث: End عودة للمباشر
+    if (timeshift_) {
+        timeshiftGoLive();
         return;
     }
     if (deferUntilDurationKnown([this] { seekToNearEnd(); })) {
@@ -2558,6 +2608,10 @@ std::string MainWindow::loopTimesText(int count) const {
 }
 
 void MainWindow::loopStart() {
+    if (marksClip()) {
+        clipMarkStart();
+        return;
+    }
     if (!canLoop()) {
         announce(i18n_.t("loop_not_available"), {}, true);
         return;
@@ -2570,6 +2624,10 @@ void MainWindow::loopStart() {
 }
 
 void MainWindow::loopEnd() {
+    if (marksClip()) {
+        clipMarkEnd();
+        return;
+    }
     if (!canLoop()) {
         announce(i18n_.t("loop_not_available"), {}, true);
         return;
@@ -2594,6 +2652,9 @@ void MainWindow::loopEnd() {
 }
 
 void MainWindow::loopClear() {
+    if (clipClear()) {
+        return;
+    }
     if (!loop_ && !loopStart_) {
         announce(i18n_.t("loop_none"), {}, true);
         return;
@@ -2979,8 +3040,14 @@ void MainWindow::setRadioEnabled(bool enabled, bool announceChange) {
     }
     settings_.setFlag("radio_enabled", enabled);
     settings_.save();
-    if (!enabled && !liveUrl().empty()) {
-        stopPlayback();
+    if (enabled) {
+        startBackgroundCaptures();
+    } else {
+        if (!liveUrl().empty()) {
+            stopPlayback();
+        }
+        stopAllCaptures();
+        backgroundUrls_.clear();
     }
     CallAfter([this] {
         if (!closing_) {
@@ -2993,6 +3060,9 @@ void MainWindow::setRadioEnabled(bool enabled, bool announceChange) {
 }
 
 std::string MainWindow::liveUrl() const {
+    if (timeshift_) {
+        return timeshift_->url;
+    }
     return ump::formats::isStreamUrl(currentPath_) ? currentPath_ : std::string();
 }
 
@@ -3039,7 +3109,7 @@ bool MainWindow::cycleStation(int step) {
         return false;
     }
     const std::string url = liveUrl();
-    if (url.empty() || playlist_.size() > 1) {
+    if (url.empty() || (!timeshift_ && playlist_.size() > 1)) {
         return false;
     }
     const auto ring = stationRingFor(url);
@@ -3136,6 +3206,9 @@ void MainWindow::showRadioSettings() {
     configureRadioSources();
     updateWindowTitle();
     setRadioEnabled(enabled, false);
+    if (radioEnabled()) {
+        startBackgroundCaptures();
+    }
     announce(i18n_.t("radio_settings_saved"), {}, true);
     SetFocus();
 }
@@ -3521,6 +3594,10 @@ void MainWindow::goToTime() {
 }
 
 void MainWindow::announceTimeStatus() {
+    // أثناء الرجوع في البث: وقت البث والتأخر عن المباشر
+    if (timeshift_ && timeshiftTimeStatus()) {
+        return;
+    }
     if (currentPath_.empty()) {
         return;
     }
@@ -3795,7 +3872,7 @@ void MainWindow::showAbout() {
 }
 
 void MainWindow::savePosition() {
-    if (currentPath_.empty() || ump::formats::isStreamUrl(currentPath_)) {
+    if (currentPath_.empty() || ump::formats::isStreamUrl(currentPath_) || isTimeshiftPath(currentPath_)) {
         return;
     }
     const double length = engine_.length();

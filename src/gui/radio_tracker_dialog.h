@@ -65,6 +65,9 @@ private:
 
 class wxNotebook;
 
+// مجلد «التسجيلات» كما تحسبه النسخة البايثون (get_recorder_output_folder).
+std::string defaultRecorderFolder(const ump::Settings& settings);
+
 // نافذة «إعدادات الراديو» (gui/radio_settings_dialog.py) بتبويباتها الخمسة.
 // لا يُحفظ شيء إلا بـ «حفظ».
 class RadioSettingsDialog : public wxDialog {

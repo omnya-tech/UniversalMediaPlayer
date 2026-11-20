@@ -230,6 +230,12 @@ void Settings::setTextList(const char* key, const std::vector<std::string>& valu
     dirty_ = true;
 }
 
+void Settings::setJsonValue(const char* key, const nlohmann::ordered_json& value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    data_[key] = value;
+    dirty_ = true;
+}
+
 nlohmann::ordered_json Settings::jsonValue(const char* key) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = data_.find(key);
