@@ -7,7 +7,20 @@
     {
       "name": "ffmpeg",
       "default-features": false,
-      "features": ["avcodec", "avformat", "swresample", "swscale", "avfilter", "mp3lame"]
+      "features": [
+        "avcodec",
+        "avformat",
+        "swresample",
+        "swscale",
+        "avfilter",
+        "mp3lame",
+        "gpl",
+        "x264",
+        "vpx",
+        "opus",
+        "vorbis",
+        "webp"
+      ]
     }
   ]
 }

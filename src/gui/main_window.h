@@ -30,6 +30,8 @@
 #include "core/playlist.h"
 #include "gui/dialogs.h"
 #include "gui/radio_dialog.h"
+#include <wx/weakref.h>
+#include "gui/converter_dialog.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
 wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
@@ -371,6 +373,8 @@ private:
 public:
     // فتحه ويندوز لموعد تسجيل: مصغّرًا، بلا استكمال آخر ملف.
     void startForScheduledRecording();
+    // محوّل الصيغ (نافذة مستقلة واحدة)، بالملفات إن وُجدت.
+    void showConverter(const std::vector<std::string>& files);
 
 private:
     void setRadioEnabled(bool enabled, bool announceChange);
@@ -478,6 +482,7 @@ private:
     int reconnectAttempt_ = 0;
     std::string reconnectUrl_;
     wxTimer reconnectTimer_;
+    wxWeakRef<ConverterFrame> converter_;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

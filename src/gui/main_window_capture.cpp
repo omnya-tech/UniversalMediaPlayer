@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <atomic>
 #include <filesystem>
 #include <set>
 #include <thread>
@@ -15,6 +16,7 @@
 #include "app/logging.h"
 #include "app/paths.h"
 #include "core/arabic_text.h"
+#include "core/converter.h"
 #include "core/formats.h"
 #include "gui/dialogs.h"
 #include "gui/main_window.h"
@@ -528,13 +530,66 @@ void MainWindow::stopRadioRecording(const std::string& url) {
 }
 
 void MainWindow::convertRecording(const fs::path& path, const std::string& name) {
-    (void)path;
-    (void)name;
-    // تحويل التسجيل لصيغة وجودة يختارها المستخدم يحتاج محوّل الصيغ، ولم يُنقل بعد:
-    // يبقى التسجيل كما أرسلته الإذاعة.
-    if (settings_.text("radio_record_quality", "original") == "convert") {
-        radioNotPorted(i18n_.t("radio_settings_quality_convert"));
+    // التسجيل يُكتب كما ترسله الإذاعة، ثم يُحوَّل في الخلفية للصيغة والجودة
+    // المختارتين إن اختيرتا (core/radio_recording.convert_recording). تعذّر
+    // التحويل: يبقى الأصل.
+    if (path.empty() || settings_.text("radio_record_quality", "original") != "convert") {
+        return;
     }
+    const std::string extension = ump::arabic::foldCase(settings_.text("radio_record_format", ".mp3"));
+    const long long bitrate = std::max(0LL, settings_.number("radio_record_bitrate", 128000));
+    std::string upper = extension.substr(extension.rfind('.') + 1);
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    announce(i18n_.format("radio_record_converting", {{"name", name}, {"format", upper}}));
+    const auto alive = alive_;
+    const ump::I18n& i18n = i18n_;
+    std::thread([this, alive, path, name, extension, bitrate, &i18n] {
+        const fs::path base = path.parent_path() / path.stem();
+        const bool sameName = ump::arabic::foldCase(ump::paths::pathToUtf8(path.extension())) == extension;
+        fs::path target = sameName ? fs::path(base.wstring() + L".converting" + ump::arabic::widen(extension))
+                                   : ump::converter::uniquePath(fs::path(base.wstring() + ump::arabic::widen(extension)));
+        fs::path result = path;
+        std::error_code error;
+        try {
+            ump::converter::Job job;
+            job.input = path;
+            job.output = target;
+            job.extension = extension;
+            job.audioBitrate = bitrate;
+            std::atomic<bool> never{false};
+            ump::converter::convertFile(job, {}, never, i18n);
+            if (fs::exists(target, error) && fs::file_size(target, error) > 0) {
+                if (sameName) {
+                    fs::rename(target, path, error);
+                    result = path;
+                } else {
+                    fs::remove(path, error);
+                    result = target;
+                }
+            }
+        } catch (const std::exception& failure) {
+            ump::logging::warning(std::string("تحويل التسجيل: ") + failure.what());
+            fs::remove(target, error);
+        }
+        if (*alive && wxTheApp) {
+            wxTheApp->CallAfter([this, alive, path, name, extension, result] {
+                if (!*alive || closing_) {
+                    return;
+                }
+                if (result == path && ump::arabic::foldCase(ump::paths::pathToUtf8(path.extension())) != extension) {
+                    announce(i18n_.format("radio_record_convert_failed", {{"name", name}}), {}, true);
+                    return;
+                }
+                std::string format = ump::paths::pathToUtf8(result.extension()).substr(1);
+                std::transform(format.begin(), format.end(), format.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                announce(i18n_.format("radio_record_converted", {{"name", name},
+                                                                 {"format", format},
+                                                                 {"folder", ump::paths::pathToUtf8(result.parent_path())}}),
+                         {}, true);
+            });
+        }
+    }).detach();
 }
 
 void MainWindow::showRadioRecordings() {

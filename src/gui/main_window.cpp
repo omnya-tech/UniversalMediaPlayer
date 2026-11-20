@@ -36,6 +36,7 @@
 #include "app/shortcuts.h"
 #include "core/equalizer.h"
 #include "core/formats.h"
+#include "gui/converter_dialog.h"
 #include "gui/equalizer_dialog.h"
 #include "core/radio_sources.h"
 #include "core/radio_tracker.h"
@@ -905,7 +906,7 @@ void MainWindow::buildMenu() {
     auto* toolsMenu = new wxMenu();
     addPending(toolsMenu, t("menu_options"), "options");
     toolsMenu->AppendSeparator();
-    addPending(toolsMenu, t("menu_converter"), nullptr);
+    addItem(toolsMenu, t("menu_converter"), nullptr, [this] { showConverter({}); });
     addPending(toolsMenu, t("menu_recorder"), "recorder");
     addPending(toolsMenu, t("menu_media_editor"), "media_editor");
     addPending(toolsMenu, i18n_.format("menu_editor_hotkeys", {{"keys", "Ctrl+Alt+Shift+G"}}),
@@ -1508,6 +1509,21 @@ void MainWindow::postOpenRequest(std::vector<std::string> paths) {
     auto* event = new wxThreadEvent(EVT_UMP_IPC_OPEN);
     event->SetPayload<std::vector<std::string>>(std::move(paths));
     wxQueueEvent(this, event);
+}
+
+void MainWindow::showConverter(const std::vector<std::string>& files) {
+    // نافذة مستقلة واحدة: الملفات الجديدة تُضاف إليها إن كانت مفتوحة
+    if (converter_) {
+        if (!files.empty()) {
+            converter_->addFiles(files);
+        }
+        converter_->Raise();
+        converter_->Show();
+        return;
+    }
+    converter_ = new ConverterFrame(i18n_, settings_, [this](const std::string& text) { announce(text, {}, true); }, files);
+    converter_->Show();
+    converter_->Raise();
 }
 
 void MainWindow::startForScheduledRecording() {

@@ -8,6 +8,7 @@
 #include <functional>
 #include <thread>
 
+#include "app/output_folders.h"
 #include "app/paths.h"
 #include "app/settings.h"
 #include "core/arabic_text.h"
@@ -573,6 +574,9 @@ void RadioSettingsDialog::buildTimeshift() {
 std::string RadioSettingsDialog::recorderFolder() const { return defaultRecorderFolder(settings_); }
 
 std::string defaultRecorderFolder(const ump::Settings& settings_) {
+    if (settings_.text("recorder_output_folder", "").empty()) {
+        return ump::paths::pathToUtf8(ump::defaultOutputFolder(settings_, "recordings"));
+    }
     // مجلد «التسجيلات» كما تحسبه النسخة البايثون (core/settings.py)
     const std::string custom = settings_.text("recorder_output_folder", "");
     if (!custom.empty()) {

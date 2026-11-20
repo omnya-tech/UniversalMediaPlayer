@@ -63,11 +63,17 @@ bool UmpApp::OnInit() {
 
     std::vector<std::string> paths;
     bool scheduled = false;
+    bool convert = false;
     for (int index = 1; index < argc; ++index) {
         const wxString argument = argv[index];
         // ويندوز فتح البرنامج لموعد تسجيل (core/radio_schedule)
         if (argument == wxT("--scheduled-recording")) {
             scheduled = true;
+            continue;
+        }
+        // «تحويل» من قائمة مستكشف ويندوز: المحوّل بالملفات التالية
+        if (argument == wxT("--convert")) {
+            convert = true;
             continue;
         }
         const std::string path = trimArgument(argument);
@@ -129,7 +135,9 @@ bool UmpApp::OnInit() {
         ump::logging::warning("تعذّر تشغيل خادم النسخة الواحدة: " + serverError);
     }
 
-    if (!paths.empty()) {
+    if (convert) {
+        window_->showConverter(paths);
+    } else if (!paths.empty()) {
         window_->openPaths(paths);
     } else if (scheduled) {
         window_->startForScheduledRecording();

@@ -96,6 +96,9 @@ set(UMP_SOURCES
     src/core/http_stream.cpp
     src/core/radio_capture.cpp
     src/core/radio_schedule.cpp
+    src/core/media_formats.cpp
+    src/core/converter.cpp
+    src/app/output_folders.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
@@ -109,6 +112,7 @@ set(UMP_SOURCES
     src/gui/timeshift_dialog.cpp
     src/gui/main_window_capture.cpp
     src/gui/main_window_schedule.cpp
+    src/gui/converter_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/accessibility/announcer.cpp
