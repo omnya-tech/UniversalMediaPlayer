@@ -30,6 +30,7 @@
 #include "core/equalizer.h"
 #include "core/formats.h"
 #include "gui/equalizer_dialog.h"
+#include "gui/history_dialog.h"
 #include "gui/player_icons.h"
 #include "gui/sleep_timer_dialog.h"
 #include "gui/theme.h"
@@ -361,7 +362,8 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
       holdSeekTimer_(this),
       messageTimer_(this),
       manualAnnounceTimer_(this),
-      sleepTimer_(this) {
+      sleepTimer_(this),
+      history_(ump::paths::appDataDir() / L"history.json") {
     SetMinSize(wxSize(720, 520));
     SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
     // الواجهة كلها باتجاه اللغة، قبل إنشاء العناصر: الاتجاه يُورَث عند الإنشاء.
@@ -727,7 +729,7 @@ void MainWindow::buildMenu() {
     fileMenu->AppendSeparator();
     recentMenu_ = new wxMenu();
     fileMenu->AppendSubMenu(recentMenu_, wxU8(t("menu_recent_files")));
-    addPending(fileMenu, t("menu_history"), "history");
+    addItem(fileMenu, t("menu_history"), "history", [this] { showHistory(); });
     fileMenu->AppendSeparator();
     addItem(fileMenu, t("menu_exit"), "exit", [this] { Close(); });
     menuBar->Append(fileMenu, wxU8(t("menu_file")));
@@ -1105,6 +1107,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
         settings_.setLastMedia(currentPath_);
     }
     settings_.save();
+    history_.save();
 
     engine_.setStateHandler({});
     engine_.setErrorHandler({});
@@ -1413,20 +1416,28 @@ void MainWindow::postOpenRequest(std::vector<std::string> paths) {
 }
 
 void MainWindow::resumeLastMediaIfEnabled() {
+    // عند فتح البرنامج بلا ملف: آخر ما سُمع من سجل الاستماع، من موضعه
+    // (resume_last_media). المحطات تُتخطى لو الراديو متوقف أو أُطفئ
+    // «استكمال آخر محطة».
     if (!settings_.resumeLast() || !playlist_.empty()) {
         return;
     }
-    const std::string last = settings_.lastMedia();
-    if (last.empty()) {
+    const bool radioOn =
+        settings_.flag("radio_enabled", true) && settings_.flag("radio_resume_station", true);
+    for (const auto& entry : history_.newestFirst()) {
+        if (ump::formats::isStreamUrl(entry.path)) {
+            if (!radioOn) {
+                continue;
+            }
+        } else {
+            std::error_code error;
+            if (!std::filesystem::exists(ump::paths::pathFromUtf8(entry.path), error)) {
+                return;
+            }
+        }
+        openHistoryEntry(entry);
         return;
     }
-    if (!ump::formats::isStreamUrl(last)) {
-        std::error_code error;
-        if (!std::filesystem::exists(ump::paths::pathFromUtf8(last), error)) {
-            return;
-        }
-    }
-    openPath(last);
 }
 
 void MainWindow::raiseToFront() {
@@ -1669,6 +1680,7 @@ void MainWindow::playCurrent(bool announceFile) {
     settings_.addRecentFile(path);
     settings_.save();
     rebuildRecentMenu();
+    recordHistory(path, stream);
     updateInfoLabels();
 
     if (announceFile) {
@@ -2424,6 +2436,40 @@ void MainWindow::shutdownComputer() {
     announce(i18n_.t("announce_shutdown_scheduled"));
 }
 
+// ---------------------------------------------------------------- سجل الاستماع
+
+void MainWindow::recordHistory(const std::string& path, bool stream) {
+    if (!settings_.flag("keep_history", true)) {
+        return;
+    }
+    const double now =
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    history_.recordOpen(path, hostDisplayName(path), stream, now);
+    history_.save();
+}
+
+void MainWindow::showHistory() {
+    std::optional<ump::HistoryEntry> entry;
+    {
+        HistoryDialog dialog(this, i18n_, settings_, history_,
+                             [this](const std::string& text) { announce(text, {}, true); });
+        dialog.ShowModal();
+        entry = dialog.chosen();
+    }
+    SetFocus();
+    if (entry) {
+        openHistoryEntry(*entry);
+    }
+}
+
+void MainWindow::openHistoryEntry(const ump::HistoryEntry& entry) {
+    if (ump::formats::isStreamUrl(entry.path)) {
+        openStream(entry.path);
+    } else {
+        openPath(entry.path);
+    }
+}
+
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
     // القفزة اللي محتاجة المدة (End والأرقام الجانبية) لو اتضغطت والملف
     // لسه بيتحمّل: تتحفظ وتتنفّذ أول ما المدة تبقى معروفة، بدل ما تترمي في
@@ -2723,6 +2769,9 @@ void MainWindow::savePosition() {
     }
     if (position > 1.0) {
         settings_.setPosition(currentPath_, position);
+    }
+    if (length > 0 && settings_.flag("keep_history", true)) {
+        history_.updatePosition(currentPath_, position, length);
     }
 }
 

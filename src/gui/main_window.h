@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/chapters.h"
+#include "core/history.h"
 
 #include "accessibility/announcer.h"
 #include "app/i18n.h"
@@ -176,6 +177,11 @@ private:
     void sleepTick();
     void endSleepFade();
     void shutdownComputer();
+
+    // سجل الاستماع (gui/history_dialog.py).
+    void recordHistory(const std::string& path, bool stream);
+    void showHistory();
+    void openHistoryEntry(const ump::HistoryEntry& entry);
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -272,6 +278,8 @@ private:
     std::string sleepActionKey_ = "pause";
     int sleepActionIndex_ = 0;
     int sleepFadeFrom_ = -1;  // الصوت قبل الخفض، أو -1
+
+    ump::ListeningHistory history_;
 
     std::vector<ump::Chapter> chapters_;
     std::string chaptersPath_;
