@@ -43,6 +43,7 @@ void MainWindow::quickRecord() {
     }
     showRecorder();
     if (recorder_) {
+        recorder_->setQuickMode(true);
         recorder_->toggleRecording();
     }
 }
@@ -268,6 +269,16 @@ void MainWindow::showOptions(int tab) {
     }
     unregisterGlobalMediaKeys();
     registerGlobalMediaKeys();
+    seekSlider_->SetHelpText(wxU8(seekHelpText()));
+    // التنقل بين ملفات المجلد قد تغيّر: اختصاره في القائمة يتبعه
+    if (!languageChanged && !shortcutsChanged) {
+        const std::weak_ptr<std::atomic<bool>> alive = alive_;
+        CallAfter([this, alive] {
+            if (auto flag = alive.lock(); flag && *flag) {
+                buildMenu();
+            }
+        });
+    }
     unregisterEditorHotkeys(false);
     const auto failed = registerEditorHotkeys();
     refreshEditorHotkeysUi();

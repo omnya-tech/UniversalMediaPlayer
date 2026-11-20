@@ -44,6 +44,8 @@ public:
     // عند الخروج من المشغّل: حفظ التسجيل الجاري، أو إيقافه وحذفه.
     void stopAndSave();
     void discardRecording();
+    // التسجيل السريع (Ctrl+R): إغلاق النافذة أثناء التسجيل يخفيها ويكمل.
+    void setQuickMode(bool quick) { quickMode_ = quick; }
 
 private:
     void buildUi();
@@ -75,6 +77,7 @@ private:
     const ump::I18n& i18n_;
     ump::Settings& settings_;
     Announce announce_;
+    bool quickMode_ = false;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::unique_ptr<ump::recorder::AudioRecorder> recorder_;
     std::vector<ump::audio_devices::Device> devices_;

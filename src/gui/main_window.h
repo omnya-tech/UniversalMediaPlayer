@@ -33,6 +33,7 @@
 #include <wx/weakref.h>
 #include "gui/converter_dialog.h"
 #include "gui/recorder_dialog.h"
+#include "app/ipc.h"
 #include "gui/media_editor_dialog.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
@@ -54,7 +55,9 @@ public:
     void openPaths(const std::vector<std::string>& paths);
 
     // تُستدعى من خيط خادم الاتصال: تنقل الطلب إلى خيط الواجهة.
-    void postOpenRequest(std::vector<std::string> paths);
+    // رسالة من نسخة أخرى (من خيط الخادم)، وتنفيذها (main.py: _ipc_server).
+    void postIpcMessage(ump::ipc::Message message);
+    void handleIpcMessage(const ump::ipc::Message& message, bool fromOtherInstance);
 
     // بعد إنشاء النافذة، تُستدعى من التطبيق لتشغيل آخر ملف إن كان
     // الاستكمال مفعّلًا.
@@ -368,6 +371,13 @@ private:
     void removeSchedule(const std::string& id);
     void showSchedules();
     void showRecorder();
+    void announcePlaylistPosition();
+    std::string playlistLastFolder() const;
+    void showOpenError(const std::string& message);
+    void announceFileInfo();
+    std::string indicatorsText() const;
+    void refreshIndicators();
+    std::string seekHelpText() const;
     // التسجيل السريع (Ctrl+R): يبدأ في المسجّل فورًا، أو يوقف الجاري ويحفظه.
     void quickRecord();
     // محرر الوسائط واختصاراته الشبحية (gui/tools_mixin.py وgui/editor_hotkeys.py).
@@ -501,6 +511,10 @@ private:
     wxWeakRef<ConverterFrame> converter_;
     wxWeakRef<RecorderFrame> recorder_;
     wxWeakRef<MediaEditorFrame> mediaEditor_;
+    bool fileInfoPending_ = false;
+    int fileInfoTicks_ = 0;
+    int indicatorTicks_ = 0;
+    std::optional<double> hoverTarget_;
     std::set<int> editorHotkeyIds_;
     wxMenuItem* editorHotkeysItem_ = nullptr;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط

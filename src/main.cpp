@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +18,8 @@
 #include "app/paths.h"
 #include "app/settings.h"
 #include "core/engine.h"
+#include "core/radio_schedule.h"
+#include "gui/converter_dialog.h"
 #include "gui/main_window.h"
 #include "gui/theme.h"
 
@@ -48,9 +51,39 @@ private:
     std::unique_ptr<ump::I18n> i18n_;
     MainWindow* window_ = nullptr;
     void* instanceMutex_ = nullptr;
+    int exitCode_ = -1;  // للأوامر التي تخرج بلا نافذة
+    int selfCheck();
+
+public:
+    int OnRun() override { return exitCode_ >= 0 ? exitCode_ : wxApp::OnRun(); }
 };
 
 wxIMPLEMENT_APP(UmpApp);
+
+int UmpApp::selfCheck() {
+    // core/self_check.py: 2 مكتبات VLC، 4 مكتبة NVDA
+    constexpr int kMissingVlc = 2;
+    constexpr int kMissingNvda = 4;
+    int code = 0;
+    const auto exe = ump::paths::exeDir();
+#ifdef _WIN64
+    const std::filesystem::path vlc = exe / L"vlc-x64";
+    const wchar_t* nvda = L"nvdaControllerClient64.dll";
+#else
+    const std::filesystem::path vlc = exe / L"vlc-x86";
+    const wchar_t* nvda = L"nvdaControllerClient32.dll";
+#endif
+    std::error_code error;
+    const auto plugins = vlc / L"plugins";
+    if (!std::filesystem::exists(vlc / L"libvlc.dll", error) || !std::filesystem::is_directory(plugins, error) ||
+        std::filesystem::directory_iterator(plugins, error) == std::filesystem::directory_iterator()) {
+        code |= kMissingVlc;
+    }
+    if (!std::filesystem::exists(exe / nvda, error) && !std::filesystem::exists(exe / L"nvdaControllerClient.dll", error)) {
+        code |= kMissingNvda;
+    }
+    return code;
+}
 
 bool UmpApp::OnInit() {
     SetAppName(wxT("Universal Media Player"));
@@ -61,36 +94,124 @@ bool UmpApp::OnInit() {
     // بعد السجل، حتى تُسجَّل أي مشكلة في قراءة settings.json.
     settings_.load();
 
-    std::vector<std::string> paths;
-    bool scheduled = false;
-    bool convert = false;
+    // سطر الأوامر كما في main.py: الخيار الأول يحدد الأمر
+    std::vector<wxString> args;
     for (int index = 1; index < argc; ++index) {
-        const wxString argument = argv[index];
-        // ويندوز فتح البرنامج لموعد تسجيل (core/radio_schedule)
-        if (argument == wxT("--scheduled-recording")) {
-            scheduled = true;
-            continue;
-        }
-        // «تحويل» من قائمة مستكشف ويندوز: المحوّل بالملفات التالية
-        if (argument == wxT("--convert")) {
-            convert = true;
-            continue;
-        }
+        args.push_back(argv[index]);
+    }
+    const auto has = [&](const wchar_t* option) {
+        return std::find(args.begin(), args.end(), wxString(option)) != args.end();
+    };
+    const auto existing = [](const wxString& argument) {
         const std::string path = trimArgument(argument);
-        // الخيارات (-x) تُتجاهل، إلا إن كانت اسم ملف موجود فعلًا.
-        std::error_code existsError;
-        if (argument.StartsWith(wxT("-")) &&
-            !std::filesystem::exists(ump::paths::pathFromUtf8(path), existsError)) {
-            continue;
+        std::error_code error;
+        return !path.empty() && std::filesystem::exists(ump::paths::pathFromUtf8(path), error) ? path : std::string();
+    };
+
+    // build.py يسأل البرنامج المبني: هل كل ما يحتاجه معه؟ رمز الخروج مجموع المشكلات
+    if (has(L"--self-check")) {
+        exitCode_ = selfCheck();
+        return true;
+    }
+    // إزالة البرنامج: مهام التسجيل المجدول في ويندوز تُحذف
+    if (has(L"--remove-scheduled-tasks")) {
+        ump::radio_schedule::syncWindowsTasks({});
+        exitCode_ = 0;
+        return true;
+    }
+    // تسخين المحرك بعد التثبيت: يقرأ ويندوز مكتبات VLC ويحفظها في ذاكرته
+    if (has(L"--warmup")) {
+        std::string ignored;
+        engine_.initialize(&ignored);
+        engine_.shutdown();
+        exitCode_ = 0;
+        return true;
+    }
+    // المحوّل وحده، بلا النافذة الرئيسية ولا قفل النسخة الواحدة
+    if (has(L"--converter-only")) {
+        i18n_ = std::make_unique<ump::I18n>(settings_.language());
+        theme::apply(*this, settings_.text("ui_theme", "system"));
+        std::vector<std::string> files;
+        const auto list = std::find(args.begin(), args.end(), wxString(L"--file-list"));
+        if (list != args.end()) {
+            // قائمة طويلة في ملف: ويندوز يرفض سطر أوامر فوق 32767 حرفًا
+            if (list + 1 != args.end()) {
+                const auto listPath = ump::paths::pathFromUtf8(trimArgument(*(list + 1)));
+                {
+                    std::ifstream stream(listPath, std::ios::binary);
+                    std::string line;
+                    bool firstLine = true;
+                    while (std::getline(stream, line)) {
+                        if (firstLine && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) {
+                            line.erase(0, 3);  // BOM
+                        }
+                        firstLine = false;
+                        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+                            line.pop_back();
+                        }
+                        std::error_code error;
+                        if (!line.empty() && std::filesystem::exists(ump::paths::pathFromUtf8(line), error)) {
+                            files.push_back(line);
+                        }
+                    }
+                }
+                std::error_code error;
+                std::filesystem::remove(listPath, error);
+            }
+        } else {
+            for (const auto& argument : args) {
+                if (argument != wxT("--converter-only")) {
+                    const std::string path = existing(argument);
+                    if (!path.empty()) {
+                        files.push_back(path);
+                    }
+                }
+            }
         }
-        if (!path.empty()) {
-            paths.push_back(path);
-        }
+        auto* frame = new ConverterFrame(*i18n_, settings_,
+                                         [this](const std::string& text) { announcer_.announce(text); }, files);
+        frame->Show();
+        return true;
     }
 
     ump::ipc::Message message;
-    message.command = paths.size() > 1 ? "OPEN_MULTI" : "OPEN";
-    message.paths = paths;
+    message.command = "OPEN";
+    if (!args.empty()) {
+        const wxString first = args.front();
+        if (first == wxT("--convert") && args.size() >= 2) {
+            message.command = "CONVERT";
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                const std::string path = existing(args[i]);
+                if (!path.empty()) {
+                    message.paths.push_back(path);
+                }
+            }
+        } else if (first == wxT("--convert-folder") && args.size() >= 2) {
+            message.command = "CONVERT_FOLDER";
+            for (std::size_t i = 1; i < args.size(); ++i) {
+                const std::string path = trimArgument(args[i]);
+                std::error_code error;
+                if (std::filesystem::is_directory(ump::paths::pathFromUtf8(path), error)) {
+                    message.paths.push_back(path);
+                }
+            }
+        } else if (first == wxT("--user-guide")) {
+            message.command = "USER_GUIDE";
+        } else if (first == wxT("--export-shortcuts")) {
+            message.command = "EXPORT_SHORTCUTS";
+        } else if (first == wxT("--scheduled-recording")) {
+            // ويندوز فتح البرنامج لموعد تسجيل (core/radio_schedule)
+            message.command = "SCHEDULED";
+        } else {
+            for (const auto& argument : args) {
+                const std::string path = existing(argument);
+                if (!path.empty()) {
+                    message.paths.push_back(path);
+                }
+            }
+            message.command = message.paths.size() > 1 ? "OPEN_MULTI" : "OPEN";
+        }
+    }
     std::string ipcError;
     const ump::ipc::Role role = ump::ipc::claimInstance(message, &instanceMutex_, &ipcError);
 
@@ -128,21 +249,21 @@ bool UmpApp::OnInit() {
     if (!server_.start(
             [this](ump::ipc::Message incoming) {
                 if (window_) {
-                    window_->postOpenRequest(std::move(incoming.paths));
+                    window_->postIpcMessage(std::move(incoming));
                 }
             },
             &serverError)) {
         ump::logging::warning("تعذّر تشغيل خادم النسخة الواحدة: " + serverError);
     }
 
-    if (convert) {
-        window_->showConverter(paths);
-    } else if (!paths.empty()) {
-        window_->openPaths(paths);
-    } else if (scheduled) {
+    // الأمر في هذه النسخة كما يُنفَّذ لو وصل من نسخة أخرى؛ والفتح بلا ملف
+    // يكمل آخر ما سُمع
+    if (message.command == "OPEN" && message.paths.empty()) {
+        window_->resumeLastMediaIfEnabled();
+    } else if (message.command == "SCHEDULED") {
         window_->startForScheduledRecording();
     } else {
-        window_->resumeLastMediaIfEnabled();
+        window_->handleIpcMessage(message, false);
     }
 
     ump::logging::info("بدأ التطبيق");

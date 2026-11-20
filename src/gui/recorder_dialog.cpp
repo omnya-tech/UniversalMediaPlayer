@@ -989,7 +989,14 @@ void RecorderFrame::showMicCheckResult(const std::string& message, const std::st
     dialog.ShowModal();
 }
 
-void RecorderFrame::onClose(wxCloseEvent&) {
+void RecorderFrame::onClose(wxCloseEvent& event) {
+    if (quickMode_ && isRecording() && event.CanVeto()) {
+        // التسجيل السريع يستمر في الخلفية (_on_quick_record_dialog_closed)
+        event.Veto();
+        Hide();
+        say(i18n_.t("recorder_announce_hidden"));
+        return;
+    }
     micCheckTimer_.Stop();
     uiTimer_.Stop();
     if (recorder_->recording()) {

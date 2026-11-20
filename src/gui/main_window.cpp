@@ -561,6 +561,7 @@ void MainWindow::buildUi() {
     // بارتفاع منزلق النسخة البايثون (34) لا الأصغر الافتراضي هنا.
     seekSlider_->SetMinSize(wxSize(-1, FromDIP(34)));
     seekSlider_->SetName(wxU8(i18n_.t("label_seek")));
+    seekSlider_->SetHelpText(wxU8(seekHelpText()));
     controlsSizer->Add(seekSlider_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
 
     auto* actionRow = new wxBoxSizer(wxHORIZONTAL);
@@ -827,8 +828,11 @@ void MainWindow::buildMenu() {
             [this] { togglePlayPause(); });
     addItem(playbackMenu, t("btn_stop"), "stop", [this] { stopPlayback(); });
     addItem(playbackMenu, t("btn_mute"), "mute", [this] { toggleMute(); });
-    addItem(playbackMenu, t("menu_next_file"), "next_file", [this] { playNext(); });
-    addItem(playbackMenu, t("menu_previous_file"), "previous_file", [this] { playPrevious(); });
+    // بلا اختصار في القائمة لو أطفأ المستخدم التنقل بين ملفات المجلد
+    const bool folderNavigation = settings_.flag("enable_folder_navigation", true);
+    addItem(playbackMenu, t("menu_next_file"), folderNavigation ? "next_file" : nullptr, [this] { playNext(); });
+    addItem(playbackMenu, t("menu_previous_file"), folderNavigation ? "previous_file" : nullptr,
+            [this] { playPrevious(); });
     playbackMenu->AppendSeparator();
     addItem(playbackMenu, t("menu_toggle_accessibility"), "toggle_announcements",
             [this] { toggleAnnouncements(); });
@@ -910,7 +914,12 @@ void MainWindow::buildMenu() {
     addItem(toolsMenu, t("menu_options"), "options", [this] { showOptions(); });
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_converter"), nullptr, [this] { showConverter({}); });
-    addItem(toolsMenu, t("menu_recorder"), "recorder", [this] { showRecorder(); });
+    addItem(toolsMenu, t("menu_recorder"), "recorder", [this] {
+        showRecorder();
+        if (recorder_ && !recorder_->isRecording()) {
+            recorder_->setQuickMode(false);
+        }
+    });
     addItem(toolsMenu, t("menu_media_editor"), "media_editor", [this] { showMediaEditor(); });
     editorHotkeysItem_ = addItem(
         toolsMenu,
@@ -1006,11 +1015,16 @@ void MainWindow::bindUiEvents() {
             return;
         }
         const double ratio = std::clamp(static_cast<double>(event.GetX() - padding) / width, 0.0, 1.0);
-        seekSlider_->SetToolTip(wxU8(formatTime(length * ratio)));
+        // الوقت تحت المؤشر يظهر بـ 🎯 في خانة الوقت وتلميحًا (_on_slider_mouse_move)
+        hoverTarget_ = length * ratio;
+        seekSlider_->SetToolTip(wxU8(formatTime(*hoverTarget_)));
+        updateInfoLabels();
     });
     seekSlider_->Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent& event) {
         event.Skip();
+        hoverTarget_.reset();
         seekSlider_->UnsetToolTip();
+        updateInfoLabels();
     });
     volumeSlider_->Bind(wxEVT_SLIDER, &MainWindow::onVolumeSlider, this);
 }
@@ -1067,8 +1081,12 @@ void MainWindow::updateInfoLabels() {
         } else if (seekPending_) {
             position = effectivePosition();  // المحرك لم يلحق القفزة بعد
         }
-        if (seeking) {
-            current = wxU8("🎯 " + formatTime(position));
+        double shown = position;
+        if (!seeking && hoverTarget_) {
+            shown = *hoverTarget_;  // الماوس فوق المنزلق: الوقت الذي سيُقفز إليه
+        }
+        if (seeking || hoverTarget_) {
+            current = wxU8("🎯 " + formatTime(shown));
             currentColour = theme::colour("seek_target");
         } else {
             current = wxU8(formatTime(position));
@@ -1232,6 +1250,16 @@ void MainWindow::onTimer(wxTimerEvent&) {
         pendingSeek_ = nullptr;
         action();
     }
+    // معلومات الملف بعد أن تُعرف مدته (أو بعد ثانيتين بدونها)
+    if (fileInfoPending_ && (engine_.length() > 0 || ++fileInfoTicks_ > 13)) {
+        fileInfoPending_ = false;
+        announceFileInfo();
+    }
+    // ما يعمل الآن في آخر خانة بشريط الحالة، كل ثانية ونصف
+    if (++indicatorTicks_ >= 10) {
+        indicatorTicks_ = 0;
+        refreshIndicators();
+    }
     sleepTick();
     if (++streamPollTicks_ >= 7) {
         streamPollTicks_ = 0;
@@ -1340,11 +1368,13 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
         seekToNearEnd();
         return;
     }
-    if (key == WXK_PAGEDOWN && plain) {
+    // التنقل بين ملفات المجلد بـ PageUp وPageDown يطفئه خيار enable_folder_navigation
+    const bool folderNavigation = settings_.flag("enable_folder_navigation", true);
+    if (key == WXK_PAGEDOWN && plain && folderNavigation) {
         playNext();
         return;
     }
-    if (key == WXK_PAGEUP && plain) {
+    if (key == WXK_PAGEUP && plain && folderNavigation) {
         playPrevious();
         return;
     }
@@ -1447,8 +1477,7 @@ void MainWindow::onIpcOpen(wxThreadEvent& event) {
     if (closing_) {
         return;
     }
-    openPaths(event.GetPayload<std::vector<std::string>>());
-    raiseToFront();
+    handleIpcMessage(event.GetPayload<ump::ipc::Message>(), true);
 }
 
 void MainWindow::onSeekThumbTrack(wxScrollEvent&) {
@@ -1529,13 +1558,51 @@ void MainWindow::openPaths(const std::vector<std::string>& paths) {
     playCurrent(true);
 }
 
-void MainWindow::postOpenRequest(std::vector<std::string> paths) {
+void MainWindow::postIpcMessage(ump::ipc::Message message) {
     if (closing_) {
         return;
     }
     auto* event = new wxThreadEvent(EVT_UMP_IPC_OPEN);
-    event->SetPayload<std::vector<std::string>>(std::move(paths));
+    event->SetPayload<ump::ipc::Message>(std::move(message));
     wxQueueEvent(this, event);
+}
+
+void MainWindow::handleIpcMessage(const ump::ipc::Message& message, bool fromOtherInstance) {
+    const auto& paths = message.paths;
+    const std::string& command = message.command;
+    if (command == "SCHEDULED") {
+        // البرنامج مفتوح أصلًا ويراقب مواعيده: لا يُقدَّم على ما يفعله المستخدم
+        checkSchedules();
+        return;
+    }
+    if ((command == "CONVERT" || command == "OPEN_MULTI") && !paths.empty()) {
+        // «تحويل» من قائمة السياق: ويندوز يشغّل نسخة لكل ملف، فتُجمع في محوّل واحد
+        showConverter(paths);
+        return;
+    }
+    if (command == "CONVERT_FOLDER" && !paths.empty()) {
+        const auto files = ump::formats::listMediaInFolder(ump::paths::pathFromUtf8(paths.front()));
+        if (files.empty()) {
+            wxMessageBox(wxU8(i18n_.t("converter_error_no_files")), wxU8(i18n_.t("converter_dialog_title")), wxICON_WARNING);
+            return;
+        }
+        showConverter(files);
+        return;
+    }
+    if (command == "USER_GUIDE") {
+        showUserGuide();
+        return;
+    }
+    if (command == "EXPORT_SHORTCUTS") {
+        exportShortcutsDoc();
+        return;
+    }
+    if (!paths.empty()) {
+        openPath(paths.front());
+        if (fromOtherInstance) {
+            raiseToFront();
+        }
+    }
 }
 
 void MainWindow::showConverter(const std::vector<std::string>& files) {
@@ -1612,10 +1679,7 @@ void MainWindow::openFile() {
         "*.vob;*.ogv;*.rm;*.rmvb;*.asf;*.divx;*.f4v;*.mxf;*.wtv;*.y4m;*.nut;*.m3u;*.m3u8;*.pls|" +
         wxU8(i18n_.t("wildcard_playlists")) + "|*.m3u;*.m3u8;*.pls|" +
         wxU8(i18n_.t("wildcard_all")) + "|*.*";
-    std::string title = i18n_.t("menu_open");
-    while (!title.empty() && title.back() == '.') {
-        title.pop_back();
-    }
+    const std::string title = i18n_.t("dialog_open_title");
     wxFileDialog dialog(this, wxU8(title), "", "", wildcard,
                         wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
     if (dialog.ShowModal() != wxID_OK) {
@@ -1633,10 +1697,7 @@ void MainWindow::openFile() {
 }
 
 void MainWindow::openFolder() {
-    std::string title = i18n_.t("menu_open_folder");
-    while (!title.empty() && title.back() == '.') {
-        title.pop_back();
-    }
+    const std::string title = i18n_.t("dialog_open_folder_title");
     wxDirDialog dialog(this, wxU8(title), "", wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
     if (dialog.ShowModal() == wxID_OK) {
         openFolderPath(toUtf8(dialog.GetPath()));
@@ -1686,7 +1747,7 @@ bool MainWindow::hostSavePlaylistAs(wxWindow* parent) {
     while (!title.empty() && title.back() == '.') {
         title.pop_back();
     }
-    wxFileDialog dialog(parent, wxU8(title), "", "",
+    wxFileDialog dialog(parent, wxU8(title), wxU8(playlistLastFolder()), "",
                         wxU8(i18n_.t("wildcard_m3u8")) + "|*.m3u8",
                         wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dialog.ShowModal() != wxID_OK) {
@@ -1710,9 +1771,10 @@ bool MainWindow::hostSavePlaylistAs(wxWindow* parent) {
     }
     out.close();
     if (!out) {
-        announce(i18n_.format("pl_error_save", {{"error", path}}), {}, true);
+        showOpenError(i18n_.format("pl_error_save", {{"error", path}}));
         return false;
     }
+    settings_.setText("playlist_last_folder", ump::paths::pathToUtf8(ump::paths::pathFromUtf8(path).parent_path()));
     announce(i18n_.format("pl_announce_saved",
                           {{"name", ump::paths::toUtf8(
                                         ump::paths::pathFromUtf8(path).filename().wstring())}}),
@@ -1725,7 +1787,7 @@ bool MainWindow::hostOpenPlaylistFile(wxWindow* parent) {
     while (!title.empty() && title.back() == '.') {
         title.pop_back();
     }
-    wxFileDialog dialog(parent, wxU8(title), "", "",
+    wxFileDialog dialog(parent, wxU8(title), wxU8(playlistLastFolder()), "",
                         wxU8(i18n_.t("wildcard_playlists")) + "|*.m3u;*.m3u8;*.pls|" +
                             wxU8(i18n_.t("wildcard_all")) + "|*.*",
                         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -1737,11 +1799,19 @@ bool MainWindow::hostOpenPlaylistFile(wxWindow* parent) {
 
 bool MainWindow::loadPlaylistFile(const std::string& path, bool play) {
     const auto fsPath = ump::paths::pathFromUtf8(path);
+    {
+        std::ifstream probe(fsPath, std::ios::binary);
+        if (!probe) {
+            showOpenError(i18n_.format("pl_error_open", {{"error", ump::paths::pathToUtf8(fsPath.filename())}}));
+            return false;
+        }
+    }
     const auto items = ump::formats::parsePlaylistFile(fsPath);
     if (items.empty() || !playlist_.setEntries(items) || playlist_.empty()) {
-        announce(i18n_.t("pl_error_no_playable"), {}, true);
+        showOpenError(i18n_.t("pl_error_no_playable"));
         return false;
     }
+    settings_.setText("playlist_last_folder", ump::paths::pathToUtf8(fsPath.parent_path()));
     settings_.addRecentFile(path);
     rebuildRecentMenu();
     const std::string name = ump::paths::toUtf8(fsPath.stem().wstring());
@@ -1767,7 +1837,7 @@ bool MainWindow::loadPlaylistFile(const std::string& path, bool play) {
 void MainWindow::openFolderPath(const std::string& folder) {
     const auto files = ump::formats::listMediaInFolder(ump::paths::pathFromUtf8(folder));
     if (files.empty()) {
-        announce(i18n_.t("pl_announce_nothing_added"), {}, true);
+        announce(i18n_.t("announce_folder_no_media"), "announce_navigation_blocked");
         return;
     }
     playlist_.setEntries(files);
@@ -1789,6 +1859,7 @@ void MainWindow::playCurrent(bool announceFile) {
         savePosition();
     }
     currentPath_ = path;
+    fileInfoPending_ = false;
     const bool stream = ump::formats::isStreamUrl(path);
     // مقطع من بث محفوظ: لا يدخل الملفات الأخيرة ولا يُستأنف ولا يُعلن كملف
     const bool timeshiftSegment = isTimeshiftPath(path);
@@ -1860,11 +1931,13 @@ void MainWindow::playCurrent(bool announceFile) {
         announce(returningLive, {}, true);
     } else if (announceFile && !timeshiftSegment) {
         announce(i18n_.format("announce_file_loaded", {{"name", name}}), "announce_file_loaded");
-        if (playlist_.size() > 1 && playlist_.currentIndex() >= 0) {
-            announce(i18n_.format("announce_playlist_position",
-                                  {{"index", std::to_string(playlist_.currentIndex() + 1)},
-                                   {"total", std::to_string(playlist_.size())}}),
-                     "announce_playlist_position");
+        if (stream) {
+            announce(i18n_.t("announce_stream_info"), "announce_file_info");
+            announcePlaylistPosition();
+        } else {
+            // الصيغة والجودة والمدة تُقال حين تُعرف المدة (onTimer)، ثم الموضع في القائمة
+            fileInfoPending_ = true;
+            fileInfoTicks_ = 0;
         }
     }
     if (resumed) {
@@ -3461,6 +3534,101 @@ bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
     }
     pendingSeek_ = std::move(action);
     return true;
+}
+
+std::string MainWindow::playlistLastFolder() const {
+    const std::string folder = settings_.text("playlist_last_folder", "");
+    std::error_code error;
+    return !folder.empty() && std::filesystem::is_directory(ump::paths::pathFromUtf8(folder), error) ? folder : std::string();
+}
+
+void MainWindow::showOpenError(const std::string& message) {
+    // MainWindow._show_error: سطر الحالة وإعلان ورسالة
+    SetStatusText(wxU8(i18n_.t("status_error_open")), 0);
+    announce(i18n_.t("status_error_open"), {}, true);
+    wxMessageBox(wxU8(message), wxU8(i18n_.t("status_error_open")), wxICON_ERROR, this);
+}
+
+void MainWindow::announcePlaylistPosition() {
+    if (playlist_.size() > 1 && playlist_.currentIndex() >= 0) {
+        announce(i18n_.format("announce_playlist_position",
+                              {{"index", std::to_string(playlist_.currentIndex() + 1)},
+                               {"total", std::to_string(playlist_.size())}}),
+                 "announce_playlist_position");
+    }
+}
+
+void MainWindow::announceFileInfo() {
+    // «الصيغة MP3، الجودة 128 كيلوبت في الثانية، المدة 3:20»: الجودة من حجم
+    // الملف ومدته كما في PlayerEngine._probe_real_bit_rate
+    const double length = engine_.length();
+    long long kbps = 0;
+    std::error_code error;
+    const auto size = std::filesystem::file_size(ump::paths::pathFromUtf8(currentPath_), error);
+    if (!error && size > 0 && length > 0) {
+        kbps = static_cast<long long>(static_cast<double>(size) * 8 / length / 1000);
+    }
+    const std::string duration = formatTime(length);
+    if (kbps > 0) {
+        announce(i18n_.format("announce_file_info", {{"format", currentFormat_},
+                                                     {"bitrate", std::to_string(kbps)},
+                                                     {"duration", duration}}),
+                 "announce_file_info");
+    } else {
+        announce(i18n_.format("announce_file_info_no_bitrate", {{"format", currentFormat_}, {"duration", duration}}),
+                 "announce_file_info");
+    }
+    announcePlaylistPosition();
+}
+
+std::string MainWindow::indicatorsText() const {
+    // ما يعمل الآن ولا يظهر في غير هذا (AnnounceMixin._indicators_text)
+    std::vector<std::string> parts;
+    const std::size_t recording = recordings_.size() + scheduledRunning_.size();
+    if (recording) {
+        parts.push_back(i18n_.format("indicator_recording",
+                                     {{"stations", i18n_.countPhrase("count_stations", static_cast<long long>(recording))}}));
+    }
+    if (clip_) {
+        const std::size_t marked = clip_->ranges.size();
+        if (clip_->start) {
+            parts.push_back(i18n_.format("indicator_clip_open", {{"number", std::to_string(marked + 1)}}));
+        } else if (marked) {
+            parts.push_back(i18n_.format("indicator_clips",
+                                         {{"clips", i18n_.countPhrase("count_clips", static_cast<long long>(marked))}}));
+        }
+    }
+    if (loop_) {
+        parts.push_back(i18n_.t("indicator_loop"));
+    } else if (loopStart_) {
+        parts.push_back(i18n_.t("indicator_loop_start"));
+    }
+    if (settings_.flag("skip_silence", false)) {
+        parts.push_back(i18n_.t("indicator_skip_silence"));
+    }
+    std::string text;
+    for (const auto& part : parts) {
+        text += (text.empty() ? "" : i18n_.t("list_separator")) + part;
+    }
+    return text;
+}
+
+void MainWindow::refreshIndicators() {
+    const wxString text = wxU8(indicatorsText());
+    if (GetStatusBar() && GetStatusBar()->GetStatusText(2) != text) {
+        SetStatusText(text, 2);
+    }
+}
+
+std::string MainWindow::seekHelpText() const {
+    // وصف منزلق التقديم لقارئ الشاشة: مقدار كل مفتاح كما ضبطه المستخدم
+    std::unordered_map<std::string, std::string> amounts;
+    for (const char* kind : {"normal", "ctrl", "shift", "alt", "ctrl_shift"}) {
+        const int seconds = settings_.seekStep(kind);
+        amounts[kind] = seconds >= 60 && seconds % 60 == 0 ? i18n_.countPhrase("count_minutes", seconds / 60)
+                                                           : i18n_.countPhrase("count_seconds", seconds);
+    }
+    return i18n_.format("help_seek", amounts);
 }
 
 void MainWindow::announceSeek(double position, const char* seekType, double jumpSeconds,
