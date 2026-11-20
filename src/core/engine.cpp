@@ -431,6 +431,31 @@ bool Engine::hasVideoOutput() const {
            height > 0;
 }
 
+std::vector<Chapter> Engine::chapters() const {
+    std::vector<Chapter> result;
+    if (!impl_) return result;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return result;
+    libvlc_chapter_description_t** descriptions = nullptr;
+    const int count =
+        libvlc_media_player_get_full_chapter_descriptions(impl_->player, -1, &descriptions);
+    if (count <= 0 || !descriptions) {
+        return result;
+    }
+    for (int i = 0; i < count; ++i) {
+        const auto* d = descriptions[i];
+        Chapter chapter;
+        chapter.start = d->i_time_offset / 1000.0;
+        chapter.end = (d->i_time_offset + d->i_duration) / 1000.0;
+        if (d->psz_name) {
+            chapter.title = d->psz_name;
+        }
+        result.push_back(std::move(chapter));
+    }
+    libvlc_chapter_descriptions_release(descriptions, static_cast<unsigned>(count));
+    return result;
+}
+
 double Engine::position() const {
     if (!impl_) return 0.0;
     std::lock_guard<std::mutex> lock(impl_->apiMutex);
@@ -574,6 +599,7 @@ bool Engine::isPaused() const { return false; }
 bool Engine::hasMedia() const { return false; }
 void Engine::setVideoWindow(void*) {}
 bool Engine::hasVideoOutput() const { return false; }
+std::vector<Chapter> Engine::chapters() const { return {}; }
 double Engine::position() const { return 0.0; }
 double Engine::length() const { return 0.0; }
 void Engine::seek(double) {}

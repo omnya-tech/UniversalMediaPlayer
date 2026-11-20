@@ -2,6 +2,9 @@
 
 #include <functional>
 #include <string>
+#include <vector>
+
+#include "core/chapters.h"
 
 namespace ump {
 
@@ -50,6 +53,9 @@ public:
     // نافذة إخراج الفيديو (HWND). يُطبَّق على المشغل الحالي وفورًا.
     void setVideoWindow(void* hwnd);
     bool hasVideoOutput() const;
+
+    // فصول الملف كما يقرؤها VLC (m4b وmp4 وmkv)، بعد بدء التشغيل.
+    std::vector<Chapter> chapters() const;
 
     double position() const;  // ثوانٍ
     double length() const;    // ثوانٍ، 0 للبث المباشر

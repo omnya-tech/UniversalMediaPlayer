@@ -8,8 +8,12 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "core/chapters.h"
 
 #include "accessibility/announcer.h"
 #include "app/i18n.h"
@@ -135,6 +139,17 @@ private:
     void showBookmarksList();
     void clearBookmarks();
     void announceBookmarkJump(double at, const std::string& name, bool force);
+
+    // الفصول (gui/chapters_mixin.py).
+    void loadChapters(const std::string& path);
+    void applyChapters(const std::string& path, std::vector<ump::Chapter> found);
+    std::string chapterText(int index) const;
+    bool hasChapters();
+    void goToChapter(int index);
+    void jumpChapter(bool forward);
+    void announceCurrentChapter();
+    void showChaptersList();
+    void watchChapterChange();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -221,6 +236,13 @@ private:
     std::string jumpBackPath_;
     double jumpBackPosition_ = -1.0;
     std::vector<int> mediaHotKeys_;
+
+    std::vector<ump::Chapter> chapters_;
+    std::string chaptersPath_;
+    std::optional<int> lastChapterIndex_;
+    bool vlcChaptersPending_ = false;
+    // خيوط القراءة تتحقق منه قبل الرجوع إلى نافذة قد تكون أُغلقت.
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     double iconScale_ = 1.0;
     std::string currentPath_;

@@ -19,7 +19,10 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <wx/choicdlg.h>
 
 #include "app/logging.h"
 #include "app/paths.h"
@@ -420,6 +423,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
 }
 
 MainWindow::~MainWindow() {
+    *alive_ = false;
     closing_ = true;
     timer_.Stop();
     engine_.setStateHandler({});
@@ -780,10 +784,13 @@ void MainWindow::buildMenu() {
     addItem(playbackMenu, t("menu_bookmark_clear"), "bookmark_clear",
             [this] { clearBookmarks(); });
     playbackMenu->AppendSeparator();
-    addPending(playbackMenu, t("menu_chapter_next"), "chapter_next");
-    addPending(playbackMenu, t("menu_chapter_previous"), "chapter_previous");
-    addPending(playbackMenu, t("menu_chapter_current"), "chapter_current");
-    addPending(playbackMenu, t("menu_chapters_list"), "chapters_list");
+    addItem(playbackMenu, t("menu_chapter_next"), "chapter_next", [this] { jumpChapter(true); });
+    addItem(playbackMenu, t("menu_chapter_previous"), "chapter_previous",
+            [this] { jumpChapter(false); });
+    addItem(playbackMenu, t("menu_chapter_current"), "chapter_current",
+            [this] { announceCurrentChapter(); });
+    addItem(playbackMenu, t("menu_chapters_list"), "chapters_list",
+            [this] { showChaptersList(); });
     playbackMenu->AppendSeparator();
     addPending(playbackMenu, t("menu_read_subtitles"), "subtitles_toggle", wxITEM_CHECK,
                settings_.flag("read_subtitles", true));
@@ -1099,6 +1106,12 @@ void MainWindow::onTimer(wxTimerEvent&) {
     if (!hasVideo_ && state_ == ump::PlayerState::Playing && engine_.hasVideoOutput()) {
         applyMediaLayout(true);
     }
+    // فصول VLC تُقرأ بعد بدء التشغيل (لا تُعرف قبله).
+    if (vlcChaptersPending_ && state_ == ump::PlayerState::Playing && engine_.length() > 0) {
+        vlcChaptersPending_ = false;
+        applyChapters(currentPath_, ump::chapters::normalize(engine_.chapters()));
+    }
+    watchChapterChange();
     if (++saveTicks_ >= kSaveEveryTicks) {
         saveTicks_ = 0;
         savePosition();
@@ -1609,6 +1622,7 @@ void MainWindow::playCurrent(bool announceFile) {
     fileLabel_->SetLabel(wxU8(name));
     fileLabel_->SetName(wxU8(name));
     updateWindowTitle();
+    loadChapters(path);
     applyMediaLayout(!stream &&
                      ump::formats::isVideoExtension(ump::formats::extensionOf(path)));
 
@@ -1961,6 +1975,139 @@ void MainWindow::clearBookmarks() {
     settings_.clearBookmarks(currentPath_);
     settings_.save();
     announce(i18n_.t("announce_bookmarks_cleared"), "announce_bookmarks");
+}
+
+// ------------------------------------------------------------------- الفصول
+
+void MainWindow::loadChapters(const std::string& path) {
+    chapters_.clear();
+    chaptersPath_ = path;
+    lastChapterIndex_.reset();
+    vlcChaptersPending_ = false;
+    if (ump::formats::isStreamUrl(path)) {
+        return;
+    }
+    if (ump::formats::extensionOf(path) == ".mp3") {
+        // فصول ID3 في خيط خلفي، فلا يتأخر بدء التشغيل.
+        const auto alive = alive_;
+        const auto fsPath = ump::paths::pathFromUtf8(path);
+        std::thread([this, alive, path, fsPath] {
+            auto found = ump::chapters::readId3Chapters(fsPath);
+            if (*alive) {
+                CallAfter([this, alive, path, found = std::move(found)]() mutable {
+                    if (*alive) {
+                        applyChapters(path, std::move(found));
+                    }
+                });
+            }
+        }).detach();
+        return;
+    }
+    vlcChaptersPending_ = true;  // m4b وmp4 وmkv: من VLC بعد بدء التشغيل
+}
+
+void MainWindow::applyChapters(const std::string& path, std::vector<ump::Chapter> found) {
+    // ملف آخر فُتح أثناء القراءة: فصول القديم لا تخص الجديد.
+    if (closing_ || path != chaptersPath_ || path != currentPath_) {
+        return;
+    }
+    chapters_ = std::move(found);
+    lastChapterIndex_ = ump::chapters::indexAt(chapters_, effectivePosition());
+    if (!chapters_.empty()) {
+        announce(i18n_.format("announce_chapters_found",
+                              {{"chapters", i18n_.countPhrase("count_chapters",
+                                                              static_cast<long long>(chapters_.size()))}}),
+                 "announce_file_info");
+    }
+}
+
+std::string MainWindow::chapterText(int index) const {
+    const auto& chapter = chapters_[static_cast<std::size_t>(index)];
+    const std::string title = chapter.title.empty() ? formatTime(chapter.start) : chapter.title;
+    return i18n_.format("announce_chapter", {{"number", std::to_string(index + 1)},
+                                             {"total", std::to_string(chapters_.size())},
+                                             {"title", title}});
+}
+
+bool MainWindow::hasChapters() {
+    if (!chapters_.empty()) {
+        return true;
+    }
+    announce(i18n_.t("announce_no_chapters"), "announce_navigation_blocked");
+    return false;
+}
+
+void MainWindow::goToChapter(int index) {
+    const double start = chapters_[static_cast<std::size_t>(index)].start;
+    rememberJump();
+    performSeek(start);
+    // القفزة نفسها تعلن الفصل؛ مراقب التشغيل لا يعيده.
+    lastChapterIndex_ = index;
+    announce(chapterText(index), {}, true);
+}
+
+void MainWindow::jumpChapter(bool forward) {
+    if (!hasChapters()) {
+        return;
+    }
+    const double position = effectivePosition();
+    if (forward) {
+        const auto index = ump::chapters::nextIndex(chapters_, position);
+        if (!index) {
+            announce(i18n_.t("announce_last_chapter"), "announce_navigation_blocked");
+            return;
+        }
+        goToChapter(*index);
+    } else {
+        goToChapter(ump::chapters::previousIndex(chapters_, position));
+    }
+}
+
+void MainWindow::announceCurrentChapter() {
+    if (!hasChapters()) {
+        return;
+    }
+    const auto index = ump::chapters::indexAt(chapters_, effectivePosition());
+    announce(chapterText(index.value_or(0)), {}, true);
+}
+
+void MainWindow::showChaptersList() {
+    if (!hasChapters()) {
+        return;
+    }
+    wxArrayString choices;
+    for (std::size_t i = 0; i < chapters_.size(); ++i) {
+        choices.Add(wxU8(i18n_.format("chapters_list_item",
+                                      {{"text", chapterText(static_cast<int>(i))},
+                                       {"time", formatTime(chapters_[i].start)}})));
+    }
+    const int current = ump::chapters::indexAt(chapters_, effectivePosition()).value_or(0);
+    int chosen = -1;
+    {
+        wxSingleChoiceDialog dialog(this, wxU8(i18n_.t("chapters_list_prompt")),
+                                    wxU8(i18n_.t("chapters_list_title")), choices);
+        dialog.SetSelection(current);
+        if (dialog.ShowModal() == wxID_OK) {
+            chosen = dialog.GetSelection();
+        }
+    }
+    SetFocus();
+    if (chosen >= 0) {
+        goToChapter(chosen);
+    }
+}
+
+void MainWindow::watchChapterChange() {
+    // فصل جديد بدأ أثناء الاستماع ينطق اسمه.
+    if (chapters_.empty() || holdingSeek_) {
+        return;
+    }
+    const auto index = ump::chapters::indexAt(chapters_, effectivePosition());
+    if (!index || index == lastChapterIndex_) {
+        return;
+    }
+    lastChapterIndex_ = index;
+    announce(chapterText(*index), "announce_chapter_change");
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {

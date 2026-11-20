@@ -76,6 +76,7 @@ set(UMP_SOURCES
     src/app/i18n.cpp
     src/app/ipc.cpp
     src/app/shortcuts.cpp
+    src/core/chapters.cpp
     src/core/formats.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
