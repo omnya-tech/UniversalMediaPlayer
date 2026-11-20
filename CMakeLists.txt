@@ -78,6 +78,7 @@ set(UMP_SOURCES
     src/app/i18n.cpp
     src/app/ipc.cpp
     src/app/shortcuts.cpp
+    src/app/guide.cpp
     src/core/chapters.cpp
     src/core/equalizer.cpp
     src/core/formats.cpp

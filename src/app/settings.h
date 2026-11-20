@@ -104,6 +104,11 @@ public:
     void setWindowGeometry(const WindowGeometry& geometry);
 
     bool isDirty() const;
+
+    // تصدير الإعدادات واستيرادها (export_to وimport_from): الاستيراد يدمج
+    // مفاتيح الملف فوق الحالية ثم يحفظ.
+    bool exportTo(const std::filesystem::path& path) const;
+    bool importFrom(const std::filesystem::path& path);
     void markClean();
 
     // قراءة أي مفتاح بسيط من الملف المشترك، للمزايا التي لم تُنقل بعد

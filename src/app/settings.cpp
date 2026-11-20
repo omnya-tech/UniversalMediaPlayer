@@ -148,6 +148,41 @@ bool Settings::boolValue(const char* key, bool fallback) const {
     return fallback;
 }
 
+bool Settings::exportTo(const std::filesystem::path& path) const {
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text = data_.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+    return static_cast<bool>(out);
+}
+
+bool Settings::importFrom(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    nlohmann::ordered_json loaded;
+    try {
+        loaded = nlohmann::ordered_json::parse(in);
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (!loaded.is_object()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = loaded.begin(); it != loaded.end(); ++it) {
+            data_[it.key()] = it.value();
+        }
+        dirty_ = true;
+    }
+    return save();
+}
+
 bool Settings::flag(const char* key, bool fallback) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return boolValue(key, fallback);

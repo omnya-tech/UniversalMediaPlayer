@@ -235,6 +235,10 @@ private:
     void toggleAnnouncements();
     void toggleFullScreen();
     void showAbout();
+    void showUserGuide();
+    void exportShortcutsDoc();
+    void exportSettings();
+    void importSettings();
     void handleEnded();
     void savePosition();
     void announce(const std::string& text, const std::string& settingKey = {},

@@ -7,7 +7,9 @@
 #include <wx/filedlg.h>
 #include <wx/image.h>
 #include <wx/msgdlg.h>
+#include <wx/statline.h>
 #include <wx/textdlg.h>
+#include <wx/utils.h>
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +28,7 @@
 
 #include "app/logging.h"
 #include "app/paths.h"
+#include "app/guide.h"
 #include "app/shortcuts.h"
 #include "core/equalizer.h"
 #include "core/formats.h"
@@ -860,14 +863,14 @@ void MainWindow::buildMenu() {
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_sleep_timer"), nullptr, [this] { showSleepTimer(); });
     toolsMenu->AppendSeparator();
-    addPending(toolsMenu, t("menu_export_settings"), nullptr);
-    addPending(toolsMenu, t("menu_import_settings"), nullptr);
+    addItem(toolsMenu, t("menu_export_settings"), nullptr, [this] { exportSettings(); });
+    addItem(toolsMenu, t("menu_import_settings"), nullptr, [this] { importSettings(); });
     menuBar->Append(toolsMenu, wxU8(t("menu_tools")));
 
     // --------------------------------------------------------------- مساعدة
     auto* helpMenu = new wxMenu();
-    addPending(helpMenu, t("menu_user_guide"), "user_guide");
-    addPending(helpMenu, t("menu_export_shortcuts_doc"), "export_shortcuts");
+    addItem(helpMenu, t("menu_user_guide"), "user_guide", [this] { showUserGuide(); });
+    addItem(helpMenu, t("menu_export_shortcuts_doc"), "export_shortcuts", [this] { exportShortcutsDoc(); });
     helpMenu->AppendSeparator();
     addPending(helpMenu, t("menu_check_updates"), nullptr);
     addItem(helpMenu, t("menu_about"), nullptr, [this] { showAbout(); });
@@ -3183,9 +3186,187 @@ void MainWindow::toggleFullScreen() {
     announce(message, "announce_fullscreen");
 }
 
+// ------------------------------------------------------------------ الأدوات
+
+namespace {
+
+// نافذة «حول» كما في AboutDialog (gui/dialogs.py).
+class AboutDialog : public wxDialog {
+public:
+    AboutDialog(wxWindow* parent, const ump::I18n& i18n, std::function<void()> openGuide)
+        : wxDialog(parent, wxID_ANY, wxU8(i18n.t("menu_about"))) {
+        auto* panel = new wxPanel(this);
+        if (theme::customColoursAllowed() && !theme::isDark()) {
+            panel->SetBackgroundColour(wxColour(248, 250, 252));
+        }
+        const auto light = [](wxWindow* window, const wxColour& colour) {
+            if (theme::customColoursAllowed() && !theme::isDark()) {
+                window->SetForegroundColour(colour);
+            }
+        };
+        auto* mainSizer = new wxBoxSizer(wxVERTICAL);
+        auto* header = new wxBoxSizer(wxHORIZONTAL);
+        wxIcon icon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE, 75, 75);
+        if (icon.IsOk()) {
+            wxBitmap bitmap;
+            bitmap.CopyFromIcon(icon);
+            header->Add(new wxStaticBitmap(panel, wxID_ANY, bitmap), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 15);
+        }
+        auto* titles = new wxBoxSizer(wxVERTICAL);
+        auto* title = new wxStaticText(panel, wxID_ANY, wxU8(i18n.t("app_title")));
+        title->SetFont(wxFontInfo(18).Bold());
+        light(title, wxColour(0, 70, 140));
+        // الإصدار بأرقام لاتينية: علامة الاتجاه اليساري قبله (U+200E).
+        auto* version = new wxStaticText(
+            panel, wxID_ANY, wxU8(i18n.format("about_version", {{"version", "\xE2\x80\x8E" UMP_VERSION}})));
+        version->SetFont(wxFontInfo(11).Bold());
+        light(version, wxColour(80, 100, 120));
+        titles->Add(title, 0, wxBOTTOM, 4);
+        titles->Add(version, 0);
+        header->Add(titles, 1, wxALIGN_CENTER_VERTICAL);
+        mainSizer->Add(header, 0, wxEXPAND | wxALL, 20);
+        mainSizer->Add(new wxStaticLine(panel), 0, wxEXPAND | wxLEFT | wxRIGHT, 20);
+
+        auto* intro = new wxStaticText(panel, wxID_ANY, wxU8(i18n.t("about_vision_text")));
+        intro->Wrap(450);
+        intro->SetFont(wxFontInfo(10));
+        light(intro, wxColour(30, 30, 30));
+        mainSizer->Add(intro, 0, wxALL | wxALIGN_CENTER_HORIZONTAL, 20);
+
+        auto* box = new wxStaticBox(panel, wxID_ANY, wxU8(i18n.t("about_features_title")));
+        box->SetFont(wxFontInfo(10).Bold());
+        light(box, wxColour(0, 70, 140));
+        auto* features = new wxStaticBoxSizer(box, wxVERTICAL);
+        auto* featuresText = new wxStaticText(box, wxID_ANY, wxU8(i18n.t("about_features_text")));
+        featuresText->SetFont(wxFontInfo(10));
+        light(featuresText, wxColour(50, 50, 50));
+        features->Add(featuresText, 0, wxALL, 10);
+        mainSizer->Add(features, 0, wxEXPAND | wxLEFT | wxRIGHT, 20);
+        mainSizer->AddSpacer(10);
+
+        auto* publisherSizer = new wxBoxSizer(wxVERTICAL);
+        auto* publisher = new wxStaticText(panel, wxID_ANY, wxU8(i18n.t("about_publisher")));
+        publisher->SetFont(wxFontInfo(11).Bold());
+        light(publisher, wxColour(20, 20, 20));
+        auto* copyright = new wxStaticText(panel, wxID_ANY, wxU8(i18n.t("about_copyright")));
+        copyright->SetFont(wxFontInfo(9));
+        light(copyright, wxColour(120, 120, 120));
+        copyright->Wrap(400);
+        publisherSizer->Add(publisher, 0, wxALIGN_CENTER_HORIZONTAL | wxBOTTOM, 5);
+        publisherSizer->Add(copyright, 0, wxALIGN_CENTER_HORIZONTAL);
+        mainSizer->Add(publisherSizer, 0, wxEXPAND | wxTOP | wxBOTTOM, 15);
+        mainSizer->Add(new wxStaticLine(panel), 0, wxEXPAND | wxLEFT | wxRIGHT, 20);
+
+        auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+        if (openGuide) {
+            auto* guide = new wxButton(panel, wxID_ANY, wxU8(i18n.t("menu_user_guide")),
+                                       wxDefaultPosition, wxSize(130, 38));
+            guide->SetFont(wxFontInfo(10).Bold());
+            guide->Bind(wxEVT_BUTTON, [openGuide](wxCommandEvent&) { openGuide(); });
+            buttons->Add(guide, 0, wxRIGHT, 15);
+        }
+        auto* close = new wxButton(panel, wxID_OK, wxU8(i18n.t("converter_close_button")),
+                                   wxDefaultPosition, wxSize(100, 38));
+        close->SetFont(wxFontInfo(10).Bold());
+        buttons->Add(close, 0);
+        mainSizer->Add(buttons, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 15);
+
+        panel->SetSizer(mainSizer);
+        auto* outer = new wxBoxSizer(wxVERTICAL);
+        outer->Add(panel, 1, wxEXPAND);
+        SetSizerAndFit(outer);
+        CenterOnParent();
+        close->SetFocus();
+        close->SetDefault();
+        SetEscapeId(wxID_OK);
+    }
+};
+
+bool writeUtf8File(const std::filesystem::path& path, const std::string& text, bool bom) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (bom) {
+        out << "\xEF\xBB\xBF";
+    }
+    out << text;
+    return static_cast<bool>(out);
+}
+
+}  // namespace
+
+void MainWindow::showUserGuide() {
+    const auto path = ump::paths::appDataDir() / (L"user_guide_" + ump::paths::toWide(i18n_.language()) + L".html");
+    if (!writeUtf8File(path, ump::guide::userGuideHtml(i18n_, settings_, UMP_VERSION), false)) {
+        wxMessageBox(wxU8(i18n_.t("title_error")), wxU8(i18n_.t("menu_user_guide")), wxICON_ERROR, this);
+        return;
+    }
+    wxLaunchDefaultBrowser("file:///" + wxString(path.generic_wstring()));
+}
+
+void MainWindow::exportShortcutsDoc() {
+    wxFileDialog dialog(this, wxU8(i18n_.t("export_shortcuts_dialog_title")), "",
+                        wxU8(i18n_.t("shortcuts_file_name")), "Text files|*.txt|All files|*.*",
+                        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    const int result = dialog.ShowModal();
+    SetFocus();
+    if (result != wxID_OK) {
+        return;
+    }
+    std::string path = toUtf8(dialog.GetPath());
+    std::string lower = path;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".txt") != 0) {
+        path += ".txt";
+    }
+    // BOM وأسطر ويندوز: المفكرة وبرامج ويندوز القديمة تقرأ العربية سليمة.
+    if (!writeUtf8File(ump::paths::pathFromUtf8(path),
+                       ump::guide::shortcutsText(i18n_, settings_, UMP_VERSION), true)) {
+        wxMessageBox(wxU8(path), wxU8(i18n_.t("title_error")), wxICON_ERROR, this);
+        return;
+    }
+    announce(i18n_.t("announce_shortcuts_export_success"));
+    wxMessageBox(wxU8(i18n_.t("announce_shortcuts_export_success") + ":\n" + path),
+                 wxU8(i18n_.t("export_shortcuts_dialog_title")), wxICON_INFORMATION, this);
+}
+
+void MainWindow::exportSettings() {
+    wxFileDialog dialog(this, wxU8(i18n_.t("export_settings_dialog_title")), "", "",
+                        wxU8(i18n_.t("settings_file_wildcard")), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    const int result = dialog.ShowModal();
+    SetFocus();
+    if (result != wxID_OK) {
+        return;
+    }
+    std::string path = toUtf8(dialog.GetPath());
+    std::string lower = path;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.size() < 5 || lower.compare(lower.size() - 5, 5, ".json") != 0) {
+        path += ".json";
+    }
+    const bool ok = settings_.exportTo(ump::paths::pathFromUtf8(path));
+    announce(i18n_.t(ok ? "announce_export_settings_success" : "announce_export_settings_failed"),
+             "announce_settings_import_export");
+}
+
+void MainWindow::importSettings() {
+    wxFileDialog dialog(this, wxU8(i18n_.t("import_settings_dialog_title")), "", "",
+                        wxU8(i18n_.t("settings_file_wildcard")), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    const int result = dialog.ShowModal();
+    SetFocus();
+    if (result != wxID_OK) {
+        return;
+    }
+    const bool ok = settings_.importFrom(ump::paths::pathFromUtf8(toUtf8(dialog.GetPath())));
+    announce(i18n_.t(ok ? "announce_import_settings_success" : "announce_import_settings_failed"),
+             "announce_settings_import_export");
+}
+
 void MainWindow::showAbout() {
-    wxMessageBox(wxU8(i18n_.t("about_text")), wxU8(i18n_.t("menu_about")),
-                 wxOK | wxICON_INFORMATION, this);
+    {
+        AboutDialog dialog(this, i18n_, [this] { showUserGuide(); });
+        dialog.ShowModal();
+    }
     SetFocus();
 }
 
