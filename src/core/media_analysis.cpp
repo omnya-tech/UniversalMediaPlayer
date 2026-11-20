@@ -9,6 +9,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -79,9 +80,11 @@ std::vector<double> smoothed(const std::vector<double>& levels) {
 }
 
 std::vector<Silence> silencesFrom(const std::vector<double>& raw, double minSilence,
-                                  double marginDb, bool complete) {
-    const double thresholdDb = autoThresholdDb(raw, marginDb);
-    std::vector<double> levels = raw.empty() ? raw : smoothed(raw);
+                                  double marginDb, bool complete, std::optional<double> fixedDb = std::nullopt) {
+    // الحد التلقائي من الملف نفسه بتنعيم ودمج للسكتات المتقاربة؛ والثابت كما هو
+    const bool automatic = !fixedDb.has_value();
+    const double thresholdDb = automatic ? autoThresholdDb(raw, marginDb) : *fixedDb;
+    std::vector<double> levels = raw.empty() || !automatic ? raw : smoothed(raw);
     if (complete) {
         levels.push_back(std::numeric_limits<double>::infinity());
     }
@@ -94,7 +97,7 @@ std::vector<Silence> silencesFrom(const std::vector<double>& raw, double minSile
             runStart = index;
         } else if (!quiet && runStart >= 0) {
             // سكتتان بينهما أقل من 0.1 ثانية سكتة واحدة.
-            if (!runs.empty() && runStart - runs.back().second <= kMergeWindows) {
+            if (automatic && !runs.empty() && runStart - runs.back().second <= kMergeWindows) {
                 runs.back().second = index;
             } else {
                 runs.emplace_back(runStart, index);
@@ -156,6 +159,13 @@ SkipLevel skipLevel(const std::string& name) {
 std::vector<Silence> findSilences(const std::filesystem::path& path, double minSilence,
                                   double marginDb, const std::atomic<bool>& cancel,
                                   const std::function<void(std::vector<Silence>)>& partial) {
+    return findSilencesWith(path, std::nullopt, minSilence, marginDb, cancel, partial, {});
+}
+
+std::vector<Silence> findSilencesWith(const std::filesystem::path& path, std::optional<double> fixedDb,
+                                      double minSilence, double marginDb, const std::atomic<bool>& cancel,
+                                      const std::function<void(std::vector<Silence>)>& partial,
+                                      const std::function<void(double)>& progress) {
     auto format = openInput(path);
     if (!format) {
         return {};
@@ -216,7 +226,7 @@ std::vector<Silence> findSilences(const std::filesystem::path& path, double minS
         pendingHigh.erase(pendingHigh.begin(), pendingHigh.begin() + static_cast<std::ptrdiff_t>(whole));
         if (partial && levels.size() * kWindowSeconds >= nextPartial) {
             nextPartial += nextPartial < 120 ? kPartialEverySeconds : 120.0;
-            partial(silencesFrom(levels, minSilence, marginDb, false));
+            partial(silencesFrom(levels, minSilence, marginDb, false, fixedDb));
         }
     };
 
@@ -235,12 +245,17 @@ std::vector<Silence> findSilences(const std::filesystem::path& path, double minS
         }
     };
 
+    const double duration = stream->duration > 0 ? stream->duration * av_q2d(stream->time_base)
+                                                 : (format->duration > 0 ? double(format->duration) / AV_TIME_BASE : 0.0);
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     while (!cancel && av_read_frame(format.get(), packet) >= 0) {
         if (packet->stream_index == streamIndex && avcodec_send_packet(decoder.get(), packet) >= 0) {
             while (avcodec_receive_frame(decoder.get(), frame) >= 0) {
                 drainFrame(frame);
+                if (progress && duration > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    progress(std::min(1.0, frame->best_effort_timestamp * av_q2d(stream->time_base) / duration));
+                }
             }
         }
         av_packet_unref(packet);
@@ -264,7 +279,7 @@ std::vector<Silence> findSilences(const std::filesystem::path& path, double minS
         }
         levels.push_back(std::sqrt(sum / pending.size()));
     }
-    return silencesFrom(levels, minSilence, marginDb, true);
+    return silencesFrom(levels, minSilence, marginDb, true, fixedDb);
 }
 
 std::vector<Cue> embeddedCues(const std::filesystem::path& path) {

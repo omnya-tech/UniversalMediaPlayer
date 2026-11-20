@@ -703,6 +703,25 @@ void RecorderFrame::setRecordingControls(bool recording) {
     }
 }
 
+bool RecorderFrame::isRecording() const { return recorder_ && recorder_->recording() && !micChecking_; }
+
+void RecorderFrame::stopAndSave() {
+    if (isRecording()) {
+        performStop();
+    }
+}
+
+void RecorderFrame::discardRecording() {
+    if (!recorder_ || !recorder_->recording()) {
+        return;
+    }
+    uiTimer_.Stop();
+    micCheckTimer_.Stop();
+    recorder_->stop();
+    std::error_code error;
+    fs::remove(micChecking_ ? micCheckPath_ : tempPath_, error);
+}
+
 void RecorderFrame::toggleRecording() {
     if (micChecking_) {
         return;

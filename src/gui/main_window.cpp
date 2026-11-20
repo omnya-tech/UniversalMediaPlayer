@@ -38,6 +38,7 @@
 #include "core/formats.h"
 #include "gui/converter_dialog.h"
 #include "gui/recorder_dialog.h"
+#include "gui/editor_hotkeys.h"
 #include "gui/equalizer_dialog.h"
 #include "core/radio_sources.h"
 #include "core/radio_tracker.h"
@@ -438,6 +439,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
     timer_.Start(kTimerMilliseconds);
 
     registerGlobalMediaKeys();
+    registerEditorHotkeys();
     // متتبع الروابط التلقائي: أول مراجعة بعد 20 ثانية، ثم كل ساعة
     radioCheckTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         static bool first = true;
@@ -909,9 +911,13 @@ void MainWindow::buildMenu() {
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_converter"), nullptr, [this] { showConverter({}); });
     addItem(toolsMenu, t("menu_recorder"), "recorder", [this] { showRecorder(); });
-    addPending(toolsMenu, t("menu_media_editor"), "media_editor");
-    addPending(toolsMenu, i18n_.format("menu_editor_hotkeys", {{"keys", "Ctrl+Alt+Shift+G"}}),
-               nullptr, wxITEM_CHECK, settings_.flag("enable_editor_hotkeys", true));
+    addItem(toolsMenu, t("menu_media_editor"), "media_editor", [this] { showMediaEditor(); });
+    editorHotkeysItem_ = addItem(
+        toolsMenu,
+        i18n_.format("menu_editor_hotkeys",
+                     {{"keys", ump::editor_hotkeys::comboText(ump::editor_hotkeys::current(settings_).at("toggle"))}}),
+        nullptr, [this] { setEditorHotkeysEnabled(editorHotkeysItem_->IsChecked()); }, wxITEM_CHECK);
+    editorHotkeysItem_->Check(settings_.flag("enable_editor_hotkeys", true));
     addItem(toolsMenu, t("menu_radio_enabled"), "radio_toggle", [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
         ->Check(radioEnabled);
     toolsMenu->AppendSeparator();
@@ -1159,8 +1165,27 @@ void MainWindow::onClose(wxCloseEvent& event) {
         event.Skip();
         return;
     }
+    if (recorder_ && recorder_->isRecording() && event.CanVeto()) {
+        wxMessageDialog dialog(this, wxU8(i18n_.t("msg_confirm_exit_recording_options")), wxU8(i18n_.t("title_warning")),
+                               wxYES_NO | wxCANCEL | wxICON_WARNING);
+        dialog.SetYesNoCancelLabels(wxU8(i18n_.t("btn_exit_and_save")), wxU8(i18n_.t("btn_exit_discard")),
+                                    wxU8(i18n_.t("btn_cancel_action")));
+        const int answer = dialog.ShowModal();
+        if (answer == wxID_YES) {
+            recorder_->stopAndSave();
+        } else if (answer == wxID_NO) {
+            recorder_->discardRecording();
+        } else {
+            event.Veto();
+            return;
+        }
+    }
     closing_ = true;
     *alive_ = false;  // فحص الراديو في الخلفية يتوقف
+    unregisterEditorHotkeys(false);
+    if (mediaEditor_) {
+        mediaEditor_->destroyForExit();
+    }
     stopAllCaptures();
     stopScheduledRecordings();
     stopReconnecting();
@@ -1354,6 +1379,7 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
         {"go_to_time", [this] { goToTime(); }},
         {"bookmark_rename", [this] { renameBookmark(); }},
         {"diagnostics", [this] { exportDiagnostics(); }},
+        {"quick_record", [this] { quickRecord(); }},
     };
     for (const auto& [id, action] : keyboardOnly) {
         const wxString wanted = wxString::FromAscii(ump::shortcuts::forMenu(id, settings_).c_str());
@@ -3582,7 +3608,9 @@ void MainWindow::onGlobalHotKey(wxKeyEvent& event) {
             playPrevious();
             break;
         default:
-            event.Skip();
+            if (!onEditorHotkey(event.GetId())) {
+                event.Skip();
+            }
             break;
     }
 }

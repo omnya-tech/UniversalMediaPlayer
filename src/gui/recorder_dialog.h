@@ -40,6 +40,10 @@ public:
     RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Announce announce);
     ~RecorderFrame() override;
     void toggleRecording();
+    bool isRecording() const;
+    // عند الخروج من المشغّل: حفظ التسجيل الجاري، أو إيقافه وحذفه.
+    void stopAndSave();
+    void discardRecording();
 
 private:
     void buildUi();

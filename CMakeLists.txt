@@ -100,6 +100,8 @@ set(UMP_SOURCES
     src/core/radio_schedule.cpp
     src/core/media_formats.cpp
     src/core/converter.cpp
+    src/core/media_editor.cpp
+    src/core/time_input.cpp
     src/core/audio_dsp.cpp
     src/core/audio_devices.cpp
     src/core/audio_recorder.cpp
@@ -118,6 +120,10 @@ set(UMP_SOURCES
     src/gui/main_window_capture.cpp
     src/gui/main_window_schedule.cpp
     src/gui/converter_dialog.cpp
+    src/gui/editor_hotkeys.cpp
+    src/gui/editor_player.cpp
+    src/gui/media_editor_dialog.cpp
+    src/gui/main_window_editor.cpp
     src/gui/recorder_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
@@ -202,3 +208,17 @@ endif()
 install(FILES "${CMAKE_SOURCE_DIR}/resources/${UMP_NVDA_DLL}" DESTINATION .)
 # خلفية مساحة الصوت (مشتركة بين النسختين)
 install(FILES "${CMAKE_SOURCE_DIR}/resources/background.jpg" DESTINATION resources)
+
+# ---------------------------------------------------------------------------
+# اختبار قلب محرر الوسائط (لا يُبنى مع البرنامج؛ cmake --build ... --target editor_core_test)
+# ---------------------------------------------------------------------------
+add_executable(editor_core_test EXCLUDE_FROM_ALL
+    tests/editor_core_test.cpp
+    src/app/paths.cpp src/app/logging.cpp src/app/i18n.cpp
+    src/core/media_analysis.cpp src/core/subtitles.cpp src/core/audio_dsp.cpp src/core/media_formats.cpp
+    src/core/arabic_text.cpp src/core/media_editor.cpp src/core/time_input.cpp src/core/chapters.cpp
+    src/core/converter.cpp
+)
+target_include_directories(editor_core_test PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+target_link_directories(editor_core_test PRIVATE ${FFMPEG_LIBRARY_DIRS})
+target_link_libraries(editor_core_test PRIVATE ${FFMPEG_LIBRARIES} ws2_32 bcrypt shell32 ole32 oleaut32 uuid winmm)

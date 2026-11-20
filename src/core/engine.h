@@ -37,6 +37,8 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
+    // صوت فقط بلا نافذة فيديو (audio_only في PlayerEngine)، قبل initialize.
+    void setAudioOnly(bool audioOnly);
     bool initialize(std::string* error);
     void shutdown();
     bool available() const;
@@ -49,6 +51,8 @@ public:
     void pause();
     void togglePause();
     void stop();
+    // يغلق الملف ويفلته (release_file): ويندوز لا يكتب في ملف يقفله VLC.
+    void close();
 
     bool isPlaying() const;
     bool isPaused() const;

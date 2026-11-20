@@ -58,6 +58,7 @@ std::filesystem::path findVlcDir() {
 }  // namespace
 
 struct Engine::Impl {
+    bool audioOnly = false;
     libvlc_instance_t* instance = nullptr;
     libvlc_media_player_t* player = nullptr;
     libvlc_event_manager_t* events = nullptr;
@@ -254,12 +255,15 @@ bool Engine::initialize(std::string* error) {
         SetEnvironmentVariableW(L"VLC_PLUGIN_PATH", pluginDir.c_str());
     }
 
-    const char* arguments[] = {
+    std::vector<const char*> arguments = {
         "--no-video-title-show",
         "--no-osd",
         "--intf=dummy",
     };
-    impl_->instance = libvlc_new(static_cast<int>(std::size(arguments)), arguments);
+    if (impl_->audioOnly) {
+        arguments.push_back("--no-video");
+    }
+    impl_->instance = libvlc_new(static_cast<int>(arguments.size()), arguments.data());
     if (!impl_->instance) {
         if (error) {
             *error = "تعذّر تحميل libVLC";
@@ -410,6 +414,16 @@ void Engine::stop() {
     if (impl_->player) {
         libvlc_media_player_stop(impl_->player);
     }
+}
+
+void Engine::setAudioOnly(bool audioOnly) {
+    if (impl_) impl_->audioOnly = audioOnly;
+}
+
+void Engine::close() {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->releasePlayerLocked();
 }
 
 bool Engine::isPlaying() const {
@@ -746,6 +760,8 @@ void Engine::play() {}
 void Engine::pause() {}
 void Engine::togglePause() {}
 void Engine::stop() {}
+void Engine::setAudioOnly(bool) {}
+void Engine::close() {}
 bool Engine::isPlaying() const { return false; }
 bool Engine::isPaused() const { return false; }
 bool Engine::hasMedia() const { return false; }

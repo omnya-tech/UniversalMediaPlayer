@@ -33,6 +33,7 @@
 #include <wx/weakref.h>
 #include "gui/converter_dialog.h"
 #include "gui/recorder_dialog.h"
+#include "gui/media_editor_dialog.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
 wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
@@ -367,6 +368,17 @@ private:
     void removeSchedule(const std::string& id);
     void showSchedules();
     void showRecorder();
+    // التسجيل السريع (Ctrl+R): يبدأ في المسجّل فورًا، أو يوقف الجاري ويحفظه.
+    void quickRecord();
+    // محرر الوسائط واختصاراته الشبحية (gui/tools_mixin.py وgui/editor_hotkeys.py).
+    void showMediaEditor();
+    MediaEditorFrame* ensureMediaEditor();
+    std::function<void()> releaseForEdit(const std::string& path);
+    std::vector<std::string> registerEditorHotkeys();
+    void unregisterEditorHotkeys(bool keepToggle);
+    void setEditorHotkeysEnabled(bool enabled);
+    void refreshEditorHotkeysUi();
+    bool onEditorHotkey(int hotkeyId);
     bool isLiveStream() const;
     bool tryReconnect();
     void reconnectNow();
@@ -486,6 +498,9 @@ private:
     wxTimer reconnectTimer_;
     wxWeakRef<ConverterFrame> converter_;
     wxWeakRef<RecorderFrame> recorder_;
+    wxWeakRef<MediaEditorFrame> mediaEditor_;
+    std::set<int> editorHotkeyIds_;
+    wxMenuItem* editorHotkeysItem_ = nullptr;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

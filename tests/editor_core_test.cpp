@@ -1,0 +1,360 @@
+// اختبار قلب محرر الوسائط على ملفات تُصنع هنا (نغمة بسكوت، وفيديو قصير).
+// الاستعمال: editor_core_test <مجلد فارغ للعمل>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+}
+
+#include <windows.h>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+
+#include "app/i18n.h"
+#include "core/converter.h"
+#include "core/media_analysis.h"
+#include "core/media_editor.h"
+#include "core/time_input.h"
+
+namespace fs = std::filesystem;
+using namespace ump;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+    std::cout << (ok ? "PASS " : "FAIL ") << what << "\n";
+    if (!ok) {
+        ++failures;
+    }
+}
+
+bool approx(double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; }
+
+// نغمة 440 هرتز 30 ثانية، وسكوت من 10 إلى 13 ومن 20 إلى 22.
+void writeToneWav(const fs::path& path) {
+    const int rate = 44100;
+    const int channels = 2;
+    const int seconds = 30;
+    const int frames = rate * seconds;
+    std::ofstream out(path, std::ios::binary);
+    const auto u32 = [&](unsigned v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+    const auto u16 = [&](unsigned short v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+    out.write("RIFF", 4);
+    u32(36 + frames * channels * 2);
+    out.write("WAVEfmt ", 8);
+    u32(16);
+    u16(1);
+    u16(channels);
+    u32(rate);
+    u32(rate * channels * 2);
+    u16(channels * 2);
+    u16(16);
+    out.write("data", 4);
+    u32(frames * channels * 2);
+    for (int i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const bool silent = (t >= 10 && t < 13) || (t >= 20 && t < 22);
+        const short sample = silent ? 0 : static_cast<short>(std::sin(2 * 3.14159265 * 440 * t) * 12000);
+        for (int c = 0; c < channels; ++c) {
+            u16(static_cast<unsigned short>(sample));
+        }
+    }
+}
+
+// فيديو 20 ثانية 320×240 بـ 25 إطارًا وإطار مفتاحي كل ثانية، وصوت AAC.
+void writeVideo(const fs::path& path) {
+    AVFormatContext* out = nullptr;
+    avformat_alloc_output_context2(&out, nullptr, "mp4", path.string().c_str());
+    const AVCodec* vcodec = avcodec_find_encoder_by_name("libx264");
+    AVCodecContext* v = avcodec_alloc_context3(vcodec);
+    v->width = 320;
+    v->height = 240;
+    v->pix_fmt = AV_PIX_FMT_YUV420P;
+    v->time_base = {1, 25};
+    v->framerate = {25, 1};
+    v->gop_size = 25;
+    v->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    av_opt_set(v->priv_data, "preset", "ultrafast", 0);
+    avcodec_open2(v, vcodec, nullptr);
+    AVStream* vs = avformat_new_stream(out, nullptr);
+    avcodec_parameters_from_context(vs->codecpar, v);
+    vs->time_base = v->time_base;
+
+    const AVCodec* acodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    AVCodecContext* a = avcodec_alloc_context3(acodec);
+    a->sample_rate = 44100;
+    av_channel_layout_default(&a->ch_layout, 2);
+    a->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    a->time_base = {1, 44100};
+    a->bit_rate = 128000;
+    a->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    avcodec_open2(a, acodec, nullptr);
+    AVStream* as = avformat_new_stream(out, nullptr);
+    avcodec_parameters_from_context(as->codecpar, a);
+    as->time_base = a->time_base;
+
+    avio_open(&out->pb, path.string().c_str(), AVIO_FLAG_WRITE);
+    avformat_write_header(out, nullptr);
+    AVPacket* packet = av_packet_alloc();
+    const auto drain = [&](AVCodecContext* c, AVStream* s) {
+        while (avcodec_receive_packet(c, packet) >= 0) {
+            av_packet_rescale_ts(packet, c->time_base, s->time_base);
+            packet->stream_index = s->index;
+            av_interleaved_write_frame(out, packet);
+        }
+    };
+    AVFrame* frame = av_frame_alloc();
+    frame->format = v->pix_fmt;
+    frame->width = v->width;
+    frame->height = v->height;
+    av_frame_get_buffer(frame, 0);
+    AVFrame* audio = av_frame_alloc();
+    audio->format = a->sample_fmt;
+    audio->nb_samples = a->frame_size;
+    audio->sample_rate = a->sample_rate;
+    av_channel_layout_copy(&audio->ch_layout, &a->ch_layout);
+    av_frame_get_buffer(audio, 0);
+    long long samples = 0;
+    for (int i = 0; i < 500; ++i) {
+        av_frame_make_writable(frame);
+        for (int y = 0; y < 240; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                frame->data[0][y * frame->linesize[0] + x] = static_cast<uint8_t>(x + y + i * 3);
+            }
+        }
+        for (int y = 0; y < 120; ++y) {
+            for (int x = 0; x < 160; ++x) {
+                frame->data[1][y * frame->linesize[1] + x] = 128;
+                frame->data[2][y * frame->linesize[2] + x] = static_cast<uint8_t>(64 + i);
+            }
+        }
+        frame->pts = i;
+        avcodec_send_frame(v, frame);
+        drain(v, vs);
+        while (samples < (i + 1) * 44100LL / 25) {
+            av_frame_make_writable(audio);
+            for (int c = 0; c < 2; ++c) {
+                auto* data = reinterpret_cast<float*>(audio->data[c]);
+                for (int s = 0; s < audio->nb_samples; ++s) {
+                    data[s] = static_cast<float>(std::sin(2 * 3.14159265 * 330 * (samples + s) / 44100.0) * 0.3);
+                }
+            }
+            audio->pts = samples;
+            samples += audio->nb_samples;
+            avcodec_send_frame(a, audio);
+            drain(a, as);
+        }
+    }
+    avcodec_send_frame(v, nullptr);
+    drain(v, vs);
+    avcodec_send_frame(a, nullptr);
+    drain(a, as);
+    av_write_trailer(out);
+    avio_closep(&out->pb);
+    av_frame_free(&frame);
+    av_frame_free(&audio);
+    av_packet_free(&packet);
+    avcodec_free_context(&v);
+    avcodec_free_context(&a);
+    avformat_free_context(out);
+}
+
+void convert(const fs::path& input, const fs::path& output, const std::string& ext, const I18n& i18n) {
+    converter::Job job;
+    job.input = input;
+    job.output = output;
+    job.extension = ext;
+    std::atomic<bool> cancel{false};
+    converter::convertFile(job, {}, cancel, i18n);
+}
+
+template <typename F>
+void expectError(F&& f, const std::string& what) {
+    try {
+        f();
+        check(false, what + " (no error)");
+    } catch (const editor::Error& error) {
+        check(true, what + ": " + error.what());
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    std::cout << std::unitbuf;
+    av_log_set_level(AV_LOG_ERROR);
+    if (argc < 2) {
+        std::cerr << "usage: editor_core_test <folder>\n";
+        return 2;
+    }
+    const fs::path dir = argv[1];
+    fs::create_directories(dir);
+    I18n i18n("ar");
+    std::atomic<bool> cancel{false};
+    const editor::Progress none;
+
+    // الوقت
+    check(time_input::parse("1:30.5") && approx(*time_input::parse("1:30.5"), 90.5, 1e-9), "parse 1:30.5");
+    check(time_input::parse("\xD9\xA1:\xD9\xA0\xD9\xA0") && *time_input::parse("\xD9\xA1:\xD9\xA0\xD9\xA0") == 60,
+          "parse arabic digits");
+    check(!time_input::parse("1:75"), "reject 1:75");
+    check(time_input::formatPrecise(3725.25) == "1:02:05.3", "formatPrecise " + time_input::formatPrecise(3725.25));
+
+    try {
+    const fs::path wav = dir / "tone.wav";
+    writeToneWav(wav);
+    const fs::path mp3 = dir / "tone.mp3";
+    const fs::path m4a = dir / "tone.m4a";
+    const fs::path flac = dir / "tone.flac";
+    convert(wav, mp3, ".mp3", i18n);
+    convert(wav, m4a, ".m4a", i18n);
+    convert(wav, flac, ".flac", i18n);
+    const fs::path mp4 = dir / "video.mp4";
+    writeVideo(mp4);
+
+    check(approx(editor::duration(wav, i18n), 30, 0.05), "wav duration");
+    check(approx(editor::duration(mp3, i18n), 30, 0.15), "mp3 duration " + std::to_string(editor::duration(mp3, i18n)));
+    check(approx(editor::duration(mp4, i18n), 20, 0.1), "mp4 duration " + std::to_string(editor::duration(mp4, i18n)));
+    check(editor::hasVideo(mp4, i18n) && !editor::hasVideo(mp3, i18n), "hasVideo");
+    check(approx(editor::keyframeBefore(mp4, 7.3, i18n), 7.0, 0.05),
+          "keyframeBefore 7.3 = " + std::to_string(editor::keyframeBefore(mp4, 7.3, i18n)));
+
+    // قص ملف صوتي
+    {
+        const auto a = dir / "mp3 - 1.mp3";
+        const auto b = dir / "mp3 - 2.mp3";
+        const double point = editor::splitFile(mp3, 10, a, b, cancel, none, i18n, false);
+        const double da = editor::duration(a, i18n);
+        const double db = editor::duration(b, i18n);
+        check(point == 10 && approx(da, 10, 0.1) && approx(da + db, 30, 0.2),
+              "split mp3 " + std::to_string(da) + " + " + std::to_string(db));
+        const auto merged = dir / "merged.mp3";
+        editor::mergeFiles({a, b}, merged, cancel, none, i18n);
+        check(approx(editor::duration(merged, i18n), 30, 0.2), "merge mp3 " + std::to_string(editor::duration(merged, i18n)));
+    }
+    // قص الفيديو السريع يقع على إطار مفتاحي، والدقيق بالثانية
+    {
+        const auto a = dir / "v - 1.mp4";
+        const auto b = dir / "v - 2.mp4";
+        const double point = editor::splitFile(mp4, 7.3, a, b, cancel, none, i18n, false);
+        check(approx(point, 7.0, 0.05) && approx(editor::duration(a, i18n), 7.0, 0.1) &&
+                  approx(editor::duration(b, i18n), 13.0, 0.15),
+              "split mp4 fast at " + std::to_string(point) + ": " + std::to_string(editor::duration(a, i18n)) + " + " +
+                  std::to_string(editor::duration(b, i18n)));
+        const auto pa = dir / "vp - 1.mp4";
+        const auto pb = dir / "vp - 2.mp4";
+        const double precisePoint = editor::splitFile(mp4, 7.3, pa, pb, cancel, none, i18n, true);
+        check(precisePoint == 7.3 && approx(editor::duration(pa, i18n), 7.3, 0.1) && approx(editor::duration(pb, i18n), 12.7, 0.15),
+              "split mp4 precise: " + std::to_string(editor::duration(pa, i18n)) + " + " +
+                  std::to_string(editor::duration(pb, i18n)));
+        const auto merged = dir / "vmerged.mp4";
+        editor::mergeFiles({a, b}, merged, cancel, none, i18n);
+        check(approx(editor::duration(merged, i18n), 20, 0.15), "merge mp4 " + std::to_string(editor::duration(merged, i18n)));
+        expectError([&] { editor::mergeFiles({mp4, mp3}, dir / "bad.mp4", cancel, none, i18n); }, "merge video+audio");
+    }
+    // مقاطع وحذف جزء
+    {
+        const auto out = dir / "segments.mp3";
+        editor::extractSegments(mp3, {{1, 3}, {5, 8}}, out, cancel, none, i18n, false);
+        check(approx(editor::duration(out, i18n), 5, 0.15), "segments " + std::to_string(editor::duration(out, i18n)));
+        const auto cut = dir / "cut.flac";
+        editor::cutOut(flac, 5, 10, cut, cancel, none, i18n, false);
+        check(approx(editor::duration(cut, i18n), 25, 0.15), "cutOut flac " + std::to_string(editor::duration(cut, i18n)));
+        const auto cutVideo = dir / "cut.mp4";
+        editor::cutOut(mp4, 5, 10, cutVideo, cancel, none, i18n, true);
+        check(approx(editor::duration(cutVideo, i18n), 15, 0.15), "cutOut mp4 precise " + std::to_string(editor::duration(cutVideo, i18n)));
+        expectError([&] { editor::cutOut(mp3, 0, 40, dir / "all.mp3", cancel, none, i18n, false); }, "cut everything");
+    }
+    // حذف السكوت والتقسيم التلقائي
+    {
+        const auto out = dir / "nosilence.wav";
+        const auto [before, after] = editor::removeSilence(wav, out, std::nullopt, 1.0, 0.2, cancel, none, i18n, false);
+        check(approx(before, 30, 0.1) && approx(after, 25.8, 0.4) && approx(editor::duration(out, i18n), after, 0.15),
+              "removeSilence " + std::to_string(before) + " -> " + std::to_string(after));
+        const auto silences = analysis::findSilencesWith(wav, -40.0, 1.0, 6.0, cancel, {}, {});
+        check(silences.size() == 2, "silences found " + std::to_string(silences.size()));
+        const auto points = editor::silencePoints(silences);
+        std::vector<fs::path> outs = {dir / "auto 1.mp3", dir / "auto 2.mp3", dir / "auto 3.mp3"};
+        const auto actual = editor::splitIntoParts(mp3, points, outs, cancel, none, i18n, false);
+        check(actual.size() == 2 && approx(editor::duration(outs[0], i18n), 11.5, 0.3), "splitIntoParts at silences");
+        check(editor::equalPoints(30, 10) == std::vector<double>({10, 20}), "equalPoints");
+    }
+    // الفصول
+    {
+        const auto out = dir / "chapters.mp3";
+        const int count = editor::writeChapters(mp3, {{5, "\xD8\xA3"}, {15, ""}}, out, cancel, none, i18n);
+        const auto chapters = editor::readChapters(out);
+        check(count == 3 && chapters.size() == 3 && approx(chapters[1].start, 5, 0.01),
+              "writeChapters " + std::to_string(chapters.size()));
+        if (chapters.size() == 3) {
+            const auto outputs = editor::chapterOutputs(dir / "book", ".mp3", chapters);
+            const auto name = outputs[1].filename().u8string();
+            check(std::string(name.begin(), name.end()) == "book - 02 \xD8\xA3.mp3", "chapterOutputs");
+            editor::splitByChapters(out, chapters, outputs, cancel, none, i18n, false);
+            check(approx(editor::duration(outputs[2], i18n), 15, 0.2), "splitByChapters");
+        }
+        const auto m4aChapters = dir / "chapters.m4a";
+        editor::writeChapters(m4a, {{10, "x"}}, m4aChapters, cancel, none, i18n);
+        check(editor::readChapters(m4aChapters).size() == 2, "writeChapters m4a");
+    }
+    // استخراج الصوت وتحسينه
+    {
+        const auto out = editor::extractAudio(mp4, dir / "extracted", cancel, none, i18n);
+        check(out.extension() == ".m4a" && approx(editor::duration(out, i18n), 20, 0.15) && !editor::hasVideo(out, i18n),
+              "extractAudio " + out.filename().string());
+        editor::EnhanceOptions options;
+        options.clean = "denoise";
+        options.normalize = true;
+        options.gainDb = 3;
+        options.fadeIn = 2;
+        options.fadeOut = 3;
+        const auto enhanced = dir / "enhanced.mp3";
+        editor::enhanceFile(mp3, enhanced, options, cancel, none, i18n);
+        check(approx(editor::duration(enhanced, i18n), 30, 0.3), "enhance mp3 " + std::to_string(editor::duration(enhanced, i18n)));
+        const auto enhancedVideo = dir / "enhanced.mp4";
+        options = {};
+        options.level = true;
+        editor::enhanceFile(mp4, enhancedVideo, options, cancel, none, i18n);
+        check(editor::hasVideo(enhancedVideo, i18n) && approx(editor::duration(enhancedVideo, i18n), 20, 0.3),
+              "enhance mp4 keeps video");
+    }
+    // البيانات والغلاف
+    {
+        const auto copy = dir / "tags.mp3";
+        fs::copy_file(mp3, copy, fs::copy_options::overwrite_existing);
+        std::map<std::string, std::string> values = {{"title", "\xD8\xB9\xD9\x86\xD9\x88\xD8\xA7\xD9\x86"}, {"artist", "Artist"}};
+        const fs::path cover = fs::path(argv[0]).parent_path() / "cover.png";
+        const bool haveCover = fs::exists(cover);
+        const auto coverText = cover.u8string();
+        const std::string coverArg = haveCover ? std::string(coverText.begin(), coverText.end()) : std::string("keep");
+        editor::writeTags(copy, values, coverArg, cancel, i18n);
+        auto tags = editor::readTags(copy, i18n);
+        check(tags.values["title"] == values["title"] && tags.values["artist"] == "Artist", "tags mp3");
+        check(!haveCover || tags.hasCover, "cover mp3");
+        if (haveCover) {
+            editor::saveCover(copy, dir / "saved.png", i18n);
+            check(fs::file_size(dir / "saved.png") == fs::file_size(cover), "saveCover");
+            editor::writeTags(copy, values, "remove", cancel, i18n);
+            check(!editor::readTags(copy, i18n).hasCover, "remove cover");
+        }
+        check(approx(editor::duration(copy, i18n), 30, 0.15), "tags keep audio");
+        const auto copy4 = dir / "tags.m4a";
+        fs::copy_file(m4a, copy4, fs::copy_options::overwrite_existing);
+        editor::writeTags(copy4, values, "keep", cancel, i18n);
+        tags = editor::readTags(copy4, i18n);
+        check(tags.values["title"] == values["title"], "tags m4a");
+    }
+    } catch (const std::exception& error) {
+        std::cout << "EXCEPTION " << error.what() << std::endl;
+        ++failures;
+    }
+    std::cout << (failures ? "FAILURES: " + std::to_string(failures) : std::string("ALL PASSED")) << "\n";
+    return failures ? 1 : 0;
+}
