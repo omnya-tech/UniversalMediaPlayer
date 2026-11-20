@@ -15,6 +15,7 @@
 
 #include "core/chapters.h"
 #include "core/history.h"
+#include "core/media_analysis.h"
 #include "core/subtitles.h"
 
 #include "accessibility/announcer.h"
@@ -200,6 +201,17 @@ private:
     void watchSubtitles(double position);
     void toggleReadSubtitles();
     void repeatSubtitle();
+
+    // تخطي السكوت (gui/loop_skip_mixin.py).
+    std::string skipLevelName() const;
+    void toggleSkipSilence();
+    void chooseSkipSilenceLevel();
+    void endFastSilence();
+    void stopSilenceAnalysis();
+    void analyzeSilences(const std::string& path);
+    void applySilences(const std::string& path, std::vector<ump::analysis::Silence> found);
+    void watchSilenceSkip(double position);
+    void onFastSilenceTimer();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);
     void announceSeek(double position, const char* seekType, double jumpSeconds,
@@ -304,6 +316,18 @@ private:
     int loopDone_ = 0;
     std::vector<wxMenuItem*> loopCountItems_;
     wxMenuItem* readSubtitlesItem_ = nullptr;
+
+    wxMenuItem* skipSilenceItem_ = nullptr;
+    std::vector<ump::analysis::Silence> silences_;
+    std::string silencesPath_;
+    std::shared_ptr<std::atomic<bool>> silenceCancel_;
+    std::optional<double> skippedTo_;
+    double skipKeep_ = 0.3;
+    enum class FastSilenceAction { None, Begin, End, Jump };
+    wxTimer fastSilenceTimer_;
+    FastSilenceAction fastSilenceAction_ = FastSilenceAction::None;
+    double fastSilenceDuration_ = 0.0;
+    double fastSilenceTarget_ = 0.0;
 
     std::vector<ump::Cue> cues_;
     std::string subtitlesPath_;

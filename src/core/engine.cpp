@@ -72,6 +72,7 @@ struct Engine::Impl {
     std::atomic<float> rate{1.0f};
     std::optional<Engine::Equalizer> equalizer;  // تحت apiMutex
     std::string audioDevice;                     // تحت apiMutex
+    std::atomic<bool> fastSilence{false};
 
     void applyEqualizerLocked();
 
@@ -358,6 +359,7 @@ bool Engine::open(const std::string& mrl, double startSeconds) {
     libvlc_video_set_mouse_input(impl_->player, 0);
     libvlc_audio_set_volume(impl_->player, impl_->volume.load());
     libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
+    impl_->fastSilence = false;
     impl_->applyEqualizerLocked();
     if (!impl_->audioDevice.empty()) {
         libvlc_audio_output_device_set(impl_->player, nullptr, impl_->audioDevice.c_str());
@@ -646,6 +648,26 @@ std::string Engine::audioDevice() const {
     return impl_->audioDevice;
 }
 
+void Engine::beginFastSilence() {
+    if (!impl_ || impl_->fastSilence) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return;
+    impl_->fastSilence = true;
+    libvlc_audio_set_mute(impl_->player, 1);
+    libvlc_media_player_set_rate(impl_->player, static_cast<float>(kSilenceRate));
+}
+
+void Engine::endFastSilence() {
+    if (!impl_ || !impl_->fastSilence) return;
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    impl_->fastSilence = false;
+    if (!impl_->player) return;
+    libvlc_media_player_set_rate(impl_->player, impl_->rate.load());
+    libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
+}
+
+bool Engine::inFastSilence() const { return impl_ && impl_->fastSilence; }
+
 void Engine::setRate(double rate) {
     if (!impl_) return;
     const double value = std::clamp(rate, kMinRate, kMaxRate);
@@ -713,6 +735,9 @@ bool Engine::muted() const { return false; }
 void Engine::setMuted(bool) {}
 double Engine::rate() const { return 1.0; }
 void Engine::setRate(double) {}
+void Engine::beginFastSilence() {}
+void Engine::endFastSilence() {}
+bool Engine::inFastSilence() const { return false; }
 std::vector<std::pair<std::string, std::string>> Engine::audioDevices() const { return {}; }
 void Engine::setAudioDevice(const std::string&) {}
 std::string Engine::audioDevice() const { return {}; }

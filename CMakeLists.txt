@@ -40,6 +40,8 @@ endif()
 # ---------------------------------------------------------------------------
 find_package(wxWidgets CONFIG REQUIRED COMPONENTS core base html adv aui propgrid richtext xml)
 find_package(nlohmann_json CONFIG REQUIRED)
+# FFmpeg ثابتة: تحليل السكوت والترجمة الداخلية (وبعدها المحوّل والمسجّل)
+find_package(FFMPEG REQUIRED)
 
 # ---------------------------------------------------------------------------
 # VLC لكل معمارية (يجهّزه tools/setup_deps.ps1)
@@ -80,6 +82,7 @@ set(UMP_SOURCES
     src/core/equalizer.cpp
     src/core/formats.cpp
     src/core/history.cpp
+    src/core/media_analysis.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
@@ -96,12 +99,14 @@ set(UMP_SOURCES
 add_executable(UniversalMediaPlayer WIN32 ${UMP_SOURCES})
 set_target_properties(UniversalMediaPlayer PROPERTIES OUTPUT_NAME "${UMP_EXE_NAME}")
 
-target_include_directories(UniversalMediaPlayer PRIVATE src)
+target_include_directories(UniversalMediaPlayer PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+target_link_directories(UniversalMediaPlayer PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_compile_definitions(UniversalMediaPlayer PRIVATE UMP_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(UniversalMediaPlayer PRIVATE
     wx::core wx::base wx::html wx::adv wx::aui wx::propgrid wx::richtext wx::xml
     nlohmann_json::nlohmann_json
+    ${FFMPEG_LIBRARIES}
     ws2_32 bcrypt shell32 ole32 oleaut32 uuid
 )
 

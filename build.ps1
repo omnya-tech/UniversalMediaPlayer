@@ -72,7 +72,9 @@ foreach ($arch in $archs) {
     $bits = if ($arch -eq "x64") { "64" } else { "32" }
 
     # المكتبات: أول مرة فقط، ولهذه المعمارية فقط.
-    $haveWx = Test-Path (Join-Path $root "vcpkg_installed\$arch\$arch-windows-static\share\wxwidgets")
+    # wxWidgets وFFmpeg عبر الوصلة C:\ump-deps (مسار بلا مسافات، tools\setup_deps.ps1).
+    $haveWx = (Test-Path "C:\ump-deps\$arch\$arch-windows-static\share\wxwidgets") -and
+              (Test-Path "C:\ump-deps\$arch\$arch-windows-static\share\ffmpeg")
     $haveVlc = (Test-Path (Join-Path $root "third_party\vlc-sdk-$arch\lib\libvlc.lib")) -and
                (Test-Path (Join-Path $root "resources\vlc-$arch\libvlc.dll"))
     if (-not ($haveWx -and $haveVlc)) {

@@ -79,6 +79,13 @@ public:
     };
     void setEqualizer(const std::optional<Equalizer>& equalizer);
 
+    // المرور السريع فوق السكوت (begin_fast_silence): مكتوم بأربعة أضعاف
+    // السرعة، ثم السرعة والكتم كما كانا.
+    static constexpr double kSilenceRate = 4.0;
+    void beginFastSilence();
+    void endFastSilence();
+    bool inFastSilence() const;
+
     // أجهزة الصوت في ويندوز الآن: (المعرّف، الاسم). "" معرّف جهاز ويندوز
     // الافتراضي. الجهاز يُطبَّق فورًا ويبقى للملفات التالية.
     std::vector<std::pair<std::string, std::string>> audioDevices() const;

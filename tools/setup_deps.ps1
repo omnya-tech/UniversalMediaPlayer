@@ -13,6 +13,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $vcpkgDir = Join-Path $PSScriptRoot "vcpkg"
 $vlcVersion = "3.0.23"
 $buildtrees = "C:\vcb"
+$depsLink = "C:\ump-deps"
 $env:VCPKG_DISABLE_METRICS = "1"
 
 if (-not $SkipVcpkg) {
@@ -26,14 +27,22 @@ if (-not $SkipVcpkg) {
         if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed." }
     }
 
+    # FFmpeg's configure breaks on paths with spaces ("Universal Media Player C++"):
+    # the libraries are reached through a space-free junction to vcpkg_installed.
+    $installed = Join-Path $root "vcpkg_installed"
+    New-Item -ItemType Directory -Path $installed -Force | Out-Null
+    if (-not (Test-Path $depsLink)) {
+        New-Item -ItemType Junction -Path $depsLink -Target $installed | Out-Null
+    }
+
     foreach ($a in $Arch) {
-        Write-Host "==> static wxWidgets for $a via vcpkg (can take 15+ minutes)" -ForegroundColor Cyan
+        Write-Host "==> static wxWidgets and FFmpeg for $a via vcpkg (can take an hour)" -ForegroundColor Cyan
         Push-Location $root
         try {
             # A short build folder: wxWidgets object paths under this project's long
             # path (with spaces) exceed MAX_PATH and the build fails without a log.
             & (Join-Path $vcpkgDir "vcpkg.exe") install --triplet "$a-windows-static" `
-                "--x-install-root=vcpkg_installed/$a" "--x-buildtrees-root=$buildtrees" --no-print-usage
+                "--x-install-root=$depsLink/$a" "--x-buildtrees-root=$buildtrees" --no-print-usage
             if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed for $a." }
         } finally {
             Pop-Location

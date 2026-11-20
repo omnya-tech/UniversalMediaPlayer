@@ -3,6 +3,11 @@
   "version-string": "0.1.0",
   "dependencies": [
     "wxwidgets",
-    "nlohmann-json"
+    "nlohmann-json",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": ["avcodec", "avformat", "swresample", "swscale", "avfilter", "mp3lame"]
+    }
   ]
 }

@@ -363,6 +363,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
       messageTimer_(this),
       manualAnnounceTimer_(this),
       sleepTimer_(this),
+      fastSilenceTimer_(this),
       history_(ump::paths::appDataDir() / L"history.json") {
     SetMinSize(wxSize(720, 520));
     SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
@@ -421,6 +422,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
         }
     }, manualAnnounceTimer_.GetId());
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) { onSleepTimerFired(); }, sleepTimer_.GetId());
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { onFastSilenceTimer(); }, fastSilenceTimer_.GetId());
     timer_.Start(kTimerMilliseconds);
 
     registerGlobalMediaKeys();
@@ -821,9 +823,11 @@ void MainWindow::buildMenu() {
         loopCountItems_.push_back(item);
     }
     playbackMenu->AppendSubMenu(loopCountMenu, wxU8(t("menu_loop_count")));
-    addPending(playbackMenu, t("menu_skip_silence"), "skip_silence", wxITEM_CHECK,
-               settings_.flag("skip_silence", false));
-    addPending(playbackMenu, t("menu_skip_silence_level"), "skip_silence_level");
+    skipSilenceItem_ = addItem(playbackMenu, t("menu_skip_silence"), "skip_silence",
+                               [this] { toggleSkipSilence(); }, wxITEM_CHECK);
+    skipSilenceItem_->Check(settings_.flag("skip_silence", false));
+    addItem(playbackMenu, t("menu_skip_silence_level"), "skip_silence_level",
+            [this] { chooseSkipSilenceLevel(); });
     menuBar->Append(playbackMenu, wxU8(t("menu_playback")));
 
     // ----------------------------------------------------------------- الصوت
@@ -1098,6 +1102,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
     }
     timer_.Stop();
     sleepTimer_.Stop();
+    stopSilenceAnalysis();
     stopHoldSeek();
     holdSeekTimer_.Stop();
     messageTimer_.Stop();
@@ -1151,6 +1156,7 @@ void MainWindow::onTimer(wxTimerEvent&) {
         const double position = effectivePosition();
         watchSubtitles(position);
         watchLoop(position);
+        watchSilenceSkip(position);
     }
     if (++saveTicks_ >= kSaveEveryTicks) {
         saveTicks_ = 0;
@@ -1671,6 +1677,10 @@ void MainWindow::playCurrent(bool announceFile) {
     fileLabel_->SetName(wxU8(name));
     updateWindowTitle();
     resetLoop();
+    stopSilenceAnalysis();
+    if (settings_.flag("skip_silence", false)) {
+        analyzeSilences(path);
+    }
     loadChapters(path);
     loadSubtitles(path);
     applyMediaLayout(!stream &&
@@ -1740,6 +1750,7 @@ void MainWindow::stopPlayback() {
         return;
     }
     savePosition();
+    endFastSilence();
     engine_.stop();
 }
 
@@ -1811,6 +1822,7 @@ void MainWindow::markSeek(double target) {
 }
 
 void MainWindow::performSeek(double target) {
+    endFastSilence();
     // بعد النهاية أو الإيقاف التام لا يقبل VLC القفز: يُفتح الملف من الهدف.
     if (state_ == ump::PlayerState::Ended || state_ == ump::PlayerState::Stopped) {
         engine_.setVolume(settings_.volume());
@@ -1843,6 +1855,7 @@ void MainWindow::seekRelative(int seconds) {
     }
     // المدة تُقرأ مرة واحدة.
     const double length = engine_.length();
+    endFastSilence();
     const double target = effectivePosition() + seconds;
     const double clamped = length > 0 ? std::clamp(target, 0.0, length) : std::max(0.0, target);
     engine_.seek(clamped);
@@ -2593,6 +2606,9 @@ void MainWindow::loadSubtitles(const std::string& path) {
     const auto media = ump::paths::pathFromUtf8(path);
     std::thread([this, alive, path, media] {
         auto cues = ump::subtitles::loadExternal(media);
+        if (cues.empty()) {
+            cues = ump::analysis::embeddedCues(media);  // داخل الفيلم
+        }
         if (*alive) {
             CallAfter([this, alive, path, cues = std::move(cues)]() mutable {
                 if (*alive) {
@@ -2656,6 +2672,233 @@ void MainWindow::repeatSubtitle() {
     const auto index = ump::subtitles::cueIndexAt(cues_, effectivePosition());
     const std::string text = index ? cues_[static_cast<std::size_t>(*index)].text : lastCueText_;
     announce(text.empty() ? i18n_.t("subtitles_no_line") : text, {}, true);
+}
+
+// --------------------------------------------------------------- تخطي السكوت
+
+namespace {
+constexpr double kSkipMinJump = 0.15;         // SKIP_MIN_JUMP
+constexpr double kFastSilenceEarly = 0.25;    // FAST_SILENCE_EARLY
+constexpr double kSilenceLookahead = 0.3;     // SILENCE_LOOKAHEAD
+constexpr double kSilenceLead = 0.15;         // SILENCE_LEAD
+constexpr double kJumpSilenceFrom = 3.0;      // JUMP_SILENCE_FROM
+}  // namespace
+
+std::string MainWindow::skipLevelName() const {
+    const std::string level = settings_.text("skip_silence_level", ump::analysis::kDefaultSkipLevel);
+    for (const char* name : ump::analysis::kSkipLevelNames) {
+        if (level == name) {
+            return level;
+        }
+    }
+    return ump::analysis::kDefaultSkipLevel;
+}
+
+void MainWindow::toggleSkipSilence() {
+    const bool enabled = !settings_.flag("skip_silence", false);
+    settings_.setFlag("skip_silence", enabled);
+    settings_.save();
+    if (skipSilenceItem_) {
+        skipSilenceItem_->Check(enabled);
+    }
+    announce(i18n_.t(enabled ? "skip_silence_on" : "skip_silence_off"), {}, true);
+    if (enabled) {
+        analyzeSilences(currentPath_);
+    } else {
+        stopSilenceAnalysis();
+    }
+}
+
+void MainWindow::chooseSkipSilenceLevel() {
+    // إيقاف التخطي، أو أحد المستويات الأربعة. اختيار مستوى يشغّل التخطي إن
+    // كان متوقفًا، فلا يحتاج المستخدم خطوتين.
+    wxArrayString choices;
+    choices.Add(wxU8(i18n_.t("skip_level_off")));
+    for (const char* name : ump::analysis::kSkipLevelNames) {
+        choices.Add(wxU8(i18n_.t(std::string("options_skip_silence_") + name)));
+    }
+    const bool enabled = settings_.flag("skip_silence", false);
+    int current = 0;
+    if (enabled) {
+        const std::string level = skipLevelName();
+        for (int i = 0; i < 4; ++i) {
+            if (level == ump::analysis::kSkipLevelNames[i]) {
+                current = i + 1;
+            }
+        }
+    }
+    int index = -1;
+    {
+        wxSingleChoiceDialog dialog(this, wxU8(i18n_.t("skip_level_prompt")),
+                                    wxU8(i18n_.t("skip_level_title")), choices);
+        dialog.SetSelection(current);
+        if (dialog.ShowModal() == wxID_OK) {
+            index = dialog.GetSelection();
+        }
+    }
+    SetFocus();
+    if (index < 0) {
+        return;
+    }
+    if (index == 0) {
+        if (enabled) {
+            toggleSkipSilence();
+        }
+        return;
+    }
+    const std::string name = ump::analysis::kSkipLevelNames[index - 1];
+    settings_.setText("skip_silence_level", name);
+    if (enabled) {
+        // الملف المفتوح يُحلَّل بالمستوى الجديد من جديد.
+        const std::string path = currentPath_;
+        stopSilenceAnalysis();
+        analyzeSilences(path);
+    } else {
+        settings_.setFlag("skip_silence", true);
+        if (skipSilenceItem_) {
+            skipSilenceItem_->Check(true);
+        }
+        analyzeSilences(currentPath_);
+    }
+    settings_.save();
+    announce(i18n_.format("skip_level_set", {{"level", i18n_.t("skip_level_name_" + name)}}), {}, true);
+}
+
+void MainWindow::endFastSilence() {
+    // السرعة كما كانت والصوت مسموع: نهاية المرور، أو أي تغيير من المستخدم.
+    fastSilenceTimer_.Stop();
+    fastSilenceAction_ = FastSilenceAction::None;
+    engine_.endFastSilence();
+}
+
+void MainWindow::stopSilenceAnalysis() {
+    endFastSilence();
+    if (silenceCancel_) {
+        *silenceCancel_ = true;
+    }
+    silenceCancel_.reset();
+    silences_.clear();
+    silencesPath_.clear();
+    skippedTo_.reset();
+}
+
+void MainWindow::analyzeSilences(const std::string& path) {
+    if (path.empty() || ump::formats::isStreamUrl(path) || path == silencesPath_) {
+        return;
+    }
+    stopSilenceAnalysis();
+    const auto level = ump::analysis::skipLevel(skipLevelName());
+    skipKeep_ = level.keep;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    silenceCancel_ = cancel;
+    silencesPath_ = path;
+    const auto alive = alive_;
+    const auto media = ump::paths::pathFromUtf8(path);
+    const std::string levelName = skipLevelName();
+    std::thread([this, alive, cancel, path, media, level, levelName] {
+        const auto started = std::chrono::steady_clock::now();
+        const auto deliver = [this, alive, cancel, path](std::vector<ump::analysis::Silence> found) {
+            if (*alive && !*cancel) {
+                CallAfter([this, alive, path, found = std::move(found)]() mutable {
+                    if (*alive) {
+                        applySilences(path, std::move(found));
+                    }
+                });
+            }
+        };
+        auto found = ump::analysis::findSilences(media, level.minSilence, level.marginDb, *cancel,
+                                                 deliver);
+        if (*cancel) {
+            return;
+        }
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer), "تحليل السكوت: %zu سكتة (المستوى %s) في %.1f ث",
+                      found.size(), levelName.c_str(), seconds);
+        ump::logging::info(buffer);
+        deliver(std::move(found));
+    }).detach();
+}
+
+void MainWindow::applySilences(const std::string& path, std::vector<ump::analysis::Silence> found) {
+    if (closing_ || path != silencesPath_) {
+        return;
+    }
+    silences_ = std::move(found);
+}
+
+void MainWindow::watchSilenceSkip(double position) {
+    // داخل سكوت طويل يُمر عليه سريعًا مكتومًا، ومؤقت دقيق يعيد السرعة قبيل الكلام.
+    if (silences_.empty() || loop_ || engine_.inFastSilence()) {
+        return;
+    }
+    for (const auto& [start, end] : silences_) {
+        const double target = end - skipKeep_;
+        if (start - kSilenceLookahead <= position && position < target - kSkipMinJump) {
+            if (skippedTo_ && std::abs(*skippedTo_ - target) < 0.05) {
+                return;
+            }
+            skippedTo_ = target;
+            const double begin = std::max(position, start + kSilenceLead);
+            if (target - begin < kSkipMinJump) {
+                return;
+            }
+            fastSilenceTimer_.Stop();
+            const double speed = std::max(0.5, engine_.rate());
+            const double delay = std::max(0.0, (begin - position) / speed);
+            if (target - begin >= kJumpSilenceFrom) {
+                // قفزة واحدة فوق سكوت طويل، عند أوله بالضبط.
+                ump::logging::info("قفز فوق سكوت طويل");
+                fastSilenceTarget_ = target;
+                if (delay <= 0.01) {
+                    engine_.seek(target);
+                } else {
+                    fastSilenceAction_ = FastSilenceAction::Jump;
+                    fastSilenceTimer_.StartOnce(static_cast<int>(delay * 1000));
+                }
+                return;
+            }
+            const double fast =
+                std::max(0.0, (target - begin - kFastSilenceEarly) / ump::Engine::kSilenceRate);
+            if (fast <= 0) {
+                return;
+            }
+            fastSilenceDuration_ = fast;
+            if (delay <= 0.01) {
+                engine_.beginFastSilence();
+                fastSilenceAction_ = FastSilenceAction::End;
+                fastSilenceTimer_.StartOnce(std::max(1, static_cast<int>(fast * 1000)));
+            } else {
+                fastSilenceAction_ = FastSilenceAction::Begin;
+                fastSilenceTimer_.StartOnce(static_cast<int>(delay * 1000));
+            }
+            return;
+        }
+        if (start > position + kSilenceLookahead) {
+            return;
+        }
+    }
+}
+
+void MainWindow::onFastSilenceTimer() {
+    switch (fastSilenceAction_) {
+        case FastSilenceAction::Begin:
+            engine_.beginFastSilence();
+            fastSilenceAction_ = FastSilenceAction::End;
+            fastSilenceTimer_.StartOnce(std::max(1, static_cast<int>(fastSilenceDuration_ * 1000)));
+            break;
+        case FastSilenceAction::End:
+            fastSilenceAction_ = FastSilenceAction::None;
+            engine_.endFastSilence();
+            break;
+        case FastSilenceAction::Jump:
+            fastSilenceAction_ = FastSilenceAction::None;
+            engine_.seek(fastSilenceTarget_);
+            break;
+        case FastSilenceAction::None:
+            break;
+    }
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {
@@ -2848,6 +3091,7 @@ void MainWindow::changeSpeed(double target) {
     const double rate = std::clamp(std::round(target * 100.0) / 100.0,
                                    ump::Settings::kMinPlaybackSpeed,
                                    ump::Settings::kMaxPlaybackSpeed);
+    endFastSilence();
     engine_.setRate(rate);
     // _remember_speed: السرعة تفضيل للملف نفسه (كتاب صوتي بسرعة 1.5).
     if (!currentPath_.empty() && !ump::formats::isStreamUrl(currentPath_)) {
