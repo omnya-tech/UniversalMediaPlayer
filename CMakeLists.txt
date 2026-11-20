@@ -95,6 +95,7 @@ set(UMP_SOURCES
     src/core/radio_tracker.cpp
     src/core/http_stream.cpp
     src/core/radio_capture.cpp
+    src/core/radio_schedule.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp
@@ -107,6 +108,7 @@ set(UMP_SOURCES
     src/gui/radio_tracker_dialog.cpp
     src/gui/timeshift_dialog.cpp
     src/gui/main_window_capture.cpp
+    src/gui/main_window_schedule.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/accessibility/announcer.cpp

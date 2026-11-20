@@ -18,6 +18,7 @@
 #include "core/chapters.h"
 #include "core/history.h"
 #include "core/radio_capture.h"
+#include "core/radio_schedule.h"
 #include "core/radio_library.h"
 #include "core/media_analysis.h"
 #include "core/subtitles.h"
@@ -349,6 +350,29 @@ private:
     void saveMarkedClip(const std::string& url);
     void onSavePast();
     void showTimeshiftDialog();
+
+    // مواعيد التسجيل وإعادة الاتصال (gui/main_window_schedule.cpp).
+    std::vector<ump::radio_schedule::Schedule> radioSchedules() const;
+    void setRadioSchedules(const std::vector<ump::radio_schedule::Schedule>& schedules);
+    void syncWindowsTasks();
+    std::vector<std::pair<std::string, std::string>> schedulableStations();
+    void checkSchedules();
+    void startScheduled(const ump::radio_schedule::Schedule& item);
+    void finishScheduled(const Recording& recording, bool wait);
+    void runAfterAction();
+    void stopScheduledRecordings();
+    void removeSchedule(const std::string& id);
+    void showSchedules();
+    bool isLiveStream() const;
+    bool tryReconnect();
+    void reconnectNow();
+    void stopReconnecting();
+
+public:
+    // فتحه ويندوز لموعد تسجيل: مصغّرًا، بلا استكمال آخر ملف.
+    void startForScheduledRecording();
+
+private:
     void setRadioEnabled(bool enabled, bool announceChange);
     void radioCheckIfDue(bool atStartup);
     void radioCheckDone(const nlohmann::ordered_json& report, bool failed, bool automatic);
@@ -447,6 +471,13 @@ private:
     wxTimer captureStartTimer_;
     wxTimer pruneTimer_;
     wxTimer diskTimer_;
+    std::map<std::string, Recording> scheduledRunning_;
+    std::string afterActionPending_;
+    wxTimer scheduleTimer_;
+    wxTimer tasksTimer_;
+    int reconnectAttempt_ = 0;
+    std::string reconnectUrl_;
+    wxTimer reconnectTimer_;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

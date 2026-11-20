@@ -459,6 +459,12 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
         }
     });
     diskTimer_.Start(60 * 1000);
+    // المواعيد كل ربع دقيقة، ومهام ويندوز بعد الإقلاع لا وقته
+    scheduleTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { checkSchedules(); });
+    scheduleTimer_.Start(15 * 1000);
+    tasksTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { syncWindowsTasks(); });
+    tasksTimer_.StartOnce(20 * 1000);
+    reconnectTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { reconnectNow(); });
     restoreEqualizer();
     if (const std::string device = settings_.text("audio_device", ""); !device.empty()) {
         engine_.setAudioDevice(device);
@@ -476,6 +482,9 @@ MainWindow::~MainWindow() {
     captureStartTimer_.Stop();
     pruneTimer_.Stop();
     diskTimer_.Stop();
+    scheduleTimer_.Stop();
+    tasksTimer_.Stop();
+    reconnectTimer_.Stop();
     engine_.setStateHandler({});
     engine_.setErrorHandler({});
     engine_.setLengthHandler({});
@@ -801,7 +810,7 @@ void MainWindow::buildMenu() {
         addItem(radioMenu, t("menu_radio_recordings"), "radio_recordings",
                 radioGuard([this] { showRadioRecordings(); }));
         addItem(radioMenu, t("menu_save_past"), "save_past", radioGuard([this] { onSavePast(); }));
-        addPending(radioMenu, t("menu_radio_schedules"), nullptr);
+        addItem(radioMenu, t("menu_radio_schedules"), nullptr, radioGuard([this] { showSchedules(); }));
         radioMenu->AppendSeparator();
         // «ما يُذاع الآن» لأي بث، فلا يتبع تشغيل الراديو.
         addItem(radioMenu, t("menu_stream_title"), "stream_title", [this] { announceStreamTitle(); });
@@ -1151,6 +1160,8 @@ void MainWindow::onClose(wxCloseEvent& event) {
     closing_ = true;
     *alive_ = false;  // فحص الراديو في الخلفية يتوقف
     stopAllCaptures();
+    stopScheduledRecordings();
+    stopReconnecting();
     if (stopServerCallback) {
         stopServerCallback();
     }
@@ -1365,6 +1376,9 @@ void MainWindow::onEngineState(wxThreadEvent& event) {
         return;
     }
     state_ = state;
+    if (state == ump::PlayerState::Playing) {
+        reconnectAttempt_ = 0;
+    }
     SetStatusText(wxU8(i18n_.t(stateKey(state))), 0);
     updatePlayButton();
     updateInfoLabels();
@@ -1390,6 +1404,10 @@ void MainWindow::onEngineError(wxThreadEvent& event) {
     const std::string message = toUtf8(event.GetString());
     if (!message.empty()) {
         ump::logging::warning("محرك التشغيل: " + message);
+    }
+    // تعطل بث مباشر (انقطاع الشبكة): إعادة اتصال لا رسالة خطأ
+    if (tryReconnect()) {
+        return;
     }
     state_ = ump::PlayerState::Error;
     SetStatusText(wxU8(i18n_.t("status_error_open")), 0);
@@ -1490,6 +1508,11 @@ void MainWindow::postOpenRequest(std::vector<std::string> paths) {
     auto* event = new wxThreadEvent(EVT_UMP_IPC_OPEN);
     event->SetPayload<std::vector<std::string>>(std::move(paths));
     wxQueueEvent(this, event);
+}
+
+void MainWindow::startForScheduledRecording() {
+    Iconize(true);
+    checkSchedules();
 }
 
 void MainWindow::resumeLastMediaIfEnabled() {
@@ -1827,6 +1850,7 @@ void MainWindow::stopPlayback() {
     }
     savePosition();
     endFastSilence();
+    stopReconnecting();
     engine_.stop();
 }
 
@@ -1863,6 +1887,10 @@ void MainWindow::handleEnded() {
     // الرجوع في البث: نهاية مقطع تكمل في تاليه
     if (timeshift_) {
         timeshiftContinue();
+        return;
+    }
+    // بث مباشر انقطع: يعود إليه وحده
+    if (tryReconnect()) {
         return;
     }
     settings_.clearPosition(currentPath_);
@@ -3042,13 +3070,16 @@ void MainWindow::setRadioEnabled(bool enabled, bool announceChange) {
     settings_.save();
     if (enabled) {
         startBackgroundCaptures();
+        checkSchedules();
     } else {
         if (!liveUrl().empty()) {
             stopPlayback();
         }
         stopAllCaptures();
+        stopScheduledRecordings();
         backgroundUrls_.clear();
     }
+    syncWindowsTasks();
     CallAfter([this] {
         if (!closing_) {
             buildMenu();

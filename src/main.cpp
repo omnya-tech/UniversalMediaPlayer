@@ -62,8 +62,14 @@ bool UmpApp::OnInit() {
     settings_.load();
 
     std::vector<std::string> paths;
+    bool scheduled = false;
     for (int index = 1; index < argc; ++index) {
         const wxString argument = argv[index];
+        // ويندوز فتح البرنامج لموعد تسجيل (core/radio_schedule)
+        if (argument == wxT("--scheduled-recording")) {
+            scheduled = true;
+            continue;
+        }
         const std::string path = trimArgument(argument);
         // الخيارات (-x) تُتجاهل، إلا إن كانت اسم ملف موجود فعلًا.
         std::error_code existsError;
@@ -125,6 +131,8 @@ bool UmpApp::OnInit() {
 
     if (!paths.empty()) {
         window_->openPaths(paths);
+    } else if (scheduled) {
+        window_->startForScheduledRecording();
     } else {
         window_->resumeLastMediaIfEnabled();
     }
