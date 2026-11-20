@@ -85,6 +85,7 @@ set(UMP_SOURCES
     src/core/formats.cpp
     src/core/history.cpp
     src/core/media_analysis.cpp
+    src/core/radio_library.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
     src/core/engine.cpp

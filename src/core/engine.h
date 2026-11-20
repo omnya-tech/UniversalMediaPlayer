@@ -58,6 +58,9 @@ public:
     void setVideoWindow(void* hwnd);
     bool hasVideoOutput() const;
 
+    // «يُذاع الآن» في البث (ICY)، وإلا اسم المحطة؛ "" لغير البث.
+    std::string streamTitle() const;
+
     // فصول الملف كما يقرؤها VLC (m4b وmp4 وmkv)، بعد بدء التشغيل.
     std::vector<Chapter> chapters() const;
 

@@ -10,6 +10,7 @@
 #include <wx/image.h>
 #include <wx/msgdlg.h>
 #include <wx/statline.h>
+#include <wx/clipbrd.h>
 #include <wx/textdlg.h>
 #include <wx/utils.h>
 
@@ -747,16 +748,20 @@ void MainWindow::buildMenu() {
     const bool radioEnabled = settings_.flag("radio_enabled", true);
     if (radioEnabled) {
         auto* radioMenu = new wxMenu();
-        addPending(radioMenu, t("menu_radio_enabled"), nullptr, wxITEM_CHECK, true);
+        addItem(radioMenu, t("menu_radio_enabled"), nullptr, [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
+            ->Check(true);
         radioMenu->AppendSeparator();
         addPending(radioMenu, t("menu_radio_directory"), "radio");
         addPending(radioMenu, t("menu_radio_search"), "radio_search");
         addPending(radioMenu, t("menu_radio_tracker"), nullptr);
         addPending(radioMenu, t("menu_radio_settings"), nullptr);
-        addPending(radioMenu, t("menu_radio_stop"), "radio_stop");
-        addPending(radioMenu, t("menu_radio_copy_link"), "radio_copy_link");
-        addPending(radioMenu, t("menu_favorite_next"), "favorite_next");
-        addPending(radioMenu, t("menu_favorite_previous"), "favorite_previous");
+        addItem(radioMenu, t("menu_radio_stop"), "radio_stop", radioGuard([this] { stopRadio(); }));
+        addItem(radioMenu, t("menu_radio_copy_link"), "radio_copy_link",
+                radioGuard([this] { copyRadioLink(); }));
+        addItem(radioMenu, t("menu_favorite_next"), "favorite_next",
+                radioGuard([this] { cycleFavorite(1); }));
+        addItem(radioMenu, t("menu_favorite_previous"), "favorite_previous",
+                radioGuard([this] { cycleFavorite(-1); }));
         radioMenu->AppendSeparator();
         addPending(radioMenu, t("menu_timeshift"), "timeshift");
         addPending(radioMenu, t("menu_go_live"), nullptr);
@@ -765,7 +770,8 @@ void MainWindow::buildMenu() {
         addPending(radioMenu, t("menu_save_past"), "save_past");
         addPending(radioMenu, t("menu_radio_schedules"), nullptr);
         radioMenu->AppendSeparator();
-        addPending(radioMenu, t("menu_stream_title"), "stream_title");
+        // «ما يُذاع الآن» لأي بث، فلا يتبع تشغيل الراديو.
+        addItem(radioMenu, t("menu_stream_title"), "stream_title", [this] { announceStreamTitle(); });
         menuBar->Append(radioMenu, wxU8(t("menu_radio")));
     }
 
@@ -862,7 +868,8 @@ void MainWindow::buildMenu() {
     addPending(toolsMenu, t("menu_media_editor"), "media_editor");
     addPending(toolsMenu, i18n_.format("menu_editor_hotkeys", {{"keys", "Ctrl+Alt+Shift+G"}}),
                nullptr, wxITEM_CHECK, settings_.flag("enable_editor_hotkeys", true));
-    addPending(toolsMenu, t("menu_radio_enabled"), "radio_toggle", wxITEM_CHECK, radioEnabled);
+    addItem(toolsMenu, t("menu_radio_enabled"), "radio_toggle", [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
+        ->Check(radioEnabled);
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_sleep_timer"), nullptr, [this] { showSleepTimer(); });
     toolsMenu->AppendSeparator();
@@ -985,6 +992,9 @@ void MainWindow::updateWindowTitle() {
     const std::string base = i18n_.t("app_title") + " " + UMP_VERSION;
     if (currentPath_.empty()) {
         SetTitle(wxU8(base));
+    } else if (!streamNowTitle_.empty() && streamNowPath_ == currentPath_ &&
+               settings_.flag("radio_title_in_window", true)) {
+        SetTitle(wxU8(streamNowTitle_ + " — " + hostDisplayName(currentPath_) + " — " + base));
     } else {
         SetTitle(wxU8(hostDisplayName(currentPath_) + " — " + base));
     }
@@ -1075,6 +1085,9 @@ void MainWindow::rebuildRecentMenu() {
 }
 
 std::string MainWindow::hostDisplayName(const std::string& entry) const {
+    if (const auto title = entryTitles_.find(entry); title != entryTitles_.end() && !title->second.empty()) {
+        return title->second;
+    }
     std::string name = ump::formats::displayName(entry);
     return name.empty() ? entry : name;
 }
@@ -1147,6 +1160,10 @@ void MainWindow::onTimer(wxTimerEvent&) {
         action();
     }
     sleepTick();
+    if (++streamPollTicks_ >= 7) {
+        streamPollTicks_ = 0;
+        pollStreamTitle();
+    }
     updateInfoLabels();
     if (!hasVideo_ && state_ == ump::PlayerState::Playing && engine_.hasVideoOutput()) {
         applyMediaLayout(true);
@@ -1682,6 +1699,9 @@ void MainWindow::playCurrent(bool announceFile) {
     const std::string name = hostDisplayName(path);
     fileLabel_->SetLabel(wxU8(name));
     fileLabel_->SetName(wxU8(name));
+    lastStreamTitle_.clear();
+    streamNowPath_.clear();
+    streamNowTitle_.clear();
     updateWindowTitle();
     resetLoop();
     stopSilenceAnalysis();
@@ -1762,6 +1782,9 @@ void MainWindow::stopPlayback() {
 }
 
 void MainWindow::playNext() {
+    if (cycleStation(1)) {
+        return;
+    }
     if (!playlist_.hasNext()) {
         announce(i18n_.t("announce_no_next_file"), "announce_navigation_blocked");
         return;
@@ -1772,6 +1795,9 @@ void MainWindow::playNext() {
 }
 
 void MainWindow::playPrevious() {
+    if (cycleStation(-1)) {
+        return;
+    }
     if (!playlist_.hasPrevious()) {
         announce(i18n_.t("announce_no_previous_file"), "announce_navigation_blocked");
         return;
@@ -2906,6 +2932,199 @@ void MainWindow::onFastSilenceTimer() {
         case FastSilenceAction::None:
             break;
     }
+}
+
+// ------------------------------------------------------------------- الراديو
+
+ump::RadioLibrary& MainWindow::radioLibrary() {
+    if (!radioLibrary_) {
+        radioLibrary_ = std::make_unique<ump::RadioLibrary>(ump::paths::appDataDir() / L"radio_stations.json");
+    }
+    return *radioLibrary_;
+}
+
+bool MainWindow::radioEnabled() const { return settings_.flag("radio_enabled", true); }
+
+std::function<void()> MainWindow::radioGuard(std::function<void()> action) {
+    // أمر من أوامر الراديو لا يعمل والراديو متوقف، ويقول كيف يُشغَّل.
+    return [this, action = std::move(action)] {
+        if (!radioEnabled()) {
+            announce(i18n_.format("radio_disabled_hint", {{"shortcut", shortcutText("radio_toggle")}}), {}, true);
+            return;
+        }
+        action();
+    };
+}
+
+void MainWindow::toggleRadioEnabled() {
+    // الإيقاف: المحطة المسموعة تتوقف، وقائمة «الراديو» تختفي. المحطات
+    // والمفضلة تبقى كما هي وتعود كلها عند التشغيل.
+    const bool enabled = !radioEnabled();
+    settings_.setFlag("radio_enabled", enabled);
+    settings_.save();
+    if (!enabled && !liveUrl().empty()) {
+        stopPlayback();
+    }
+    CallAfter([this] {
+        if (!closing_) {
+            buildMenu();
+        }
+    });
+    announce(i18n_.t(enabled ? "radio_enabled_on" : "radio_enabled_off"), {}, true);
+}
+
+std::string MainWindow::liveUrl() const {
+    return ump::formats::isStreamUrl(currentPath_) ? currentPath_ : std::string();
+}
+
+void MainWindow::playRadioStation(const ump::RadioStation& station,
+                                  const std::vector<ump::RadioStation>& ring) {
+    // ring: القائمة التي شُغّلت منها المحطة، فيتنقل فيها Page Down وPage Up.
+    if (!ring.empty()) {
+        stationRing_ = ring;
+    }
+    entryTitles_[station.url] = station.name;
+    openStream(station.url);
+}
+
+std::vector<ump::RadioStation> MainWindow::stationRingFor(const std::string& url) {
+    // القائمة التي شُغّلت منها المحطة، وإلا المفضلة إن كانت منها، وإلا محطات
+    // بلدها أو مجموعتها في «محطاتي». فارغة لو ليست من محطاتي.
+    const auto has = [&](const std::vector<ump::RadioStation>& list) {
+        return std::any_of(list.begin(), list.end(), [&](const auto& s) { return s.url == url; });
+    };
+    if (has(stationRing_)) {
+        return stationRing_;
+    }
+    auto& library = radioLibrary();
+    auto favorites = library.favorites();
+    if (has(favorites)) {
+        return favorites;
+    }
+    ump::RadioStation station;
+    if (!library.findByUrl(url, &station)) {
+        return {};
+    }
+    if (station.source != "radiobrowser") {
+        return library.stations(ump::RadioLibrary::kCollectionPrefix + station.source);
+    }
+    return library.stations(station.countrycode.empty() ? ump::RadioLibrary::kWorld : station.countrycode);
+}
+
+bool MainWindow::cycleStation(int step) {
+    // المحطة التالية أو السابقة بـ Page Down وPage Up، كأزرار جهاز الراديو.
+    // false لو لا تُسمع محطة من محطاتي، فيعمل المفتاحان كالمعتاد.
+    if (!radioEnabled() || !settings_.flag("radio_page_keys", true)) {
+        return false;
+    }
+    const std::string url = liveUrl();
+    if (url.empty() || playlist_.size() > 1) {
+        return false;
+    }
+    const auto ring = stationRingFor(url);
+    if (ring.empty()) {
+        return false;
+    }
+    if (ring.size() < 2) {
+        announce(i18n_.t("station_no_other"), {}, true);
+        return true;
+    }
+    const int count = static_cast<int>(ring.size());
+    int index = -1;
+    for (int i = 0; i < count; ++i) {
+        if (ring[static_cast<std::size_t>(i)].url == url) {
+            index = i;
+        }
+    }
+    index = index >= 0 ? ((index + step) % count + count) % count : (step > 0 ? 0 : count - 1);
+    const auto station = ring[static_cast<std::size_t>(index)];
+    announce(i18n_.format("station_position", {{"number", std::to_string(index + 1)},
+                                               {"total", std::to_string(count)},
+                                               {"name", station.name}}),
+             {}, true);
+    playRadioStation(station, ring);
+    return true;
+}
+
+void MainWindow::cycleFavorite(int step) {
+    // المفضلة التالية أو السابقة بلا فتح نافذة الراديو.
+    const auto favorites = radioLibrary().favorites();
+    if (favorites.empty()) {
+        announce(i18n_.t("favorite_none"), {}, true);
+        return;
+    }
+    const int count = static_cast<int>(favorites.size());
+    const std::string current = liveUrl();
+    int index = -1;
+    for (int i = 0; i < count; ++i) {
+        if (favorites[static_cast<std::size_t>(i)].url == current) {
+            index = i;
+        }
+    }
+    index = index >= 0 ? ((index + step) % count + count) % count : (step > 0 ? 0 : count - 1);
+    const auto station = favorites[static_cast<std::size_t>(index)];
+    announce(i18n_.format("favorite_position", {{"number", std::to_string(index + 1)},
+                                                {"total", std::to_string(count)},
+                                                {"name", station.name}}),
+             {}, true);
+    playRadioStation(station, favorites);
+}
+
+void MainWindow::stopRadio() {
+    const std::string url = liveUrl();
+    if (url.empty()) {
+        announce(i18n_.t("radio_nothing_playing"), {}, true);
+        return;
+    }
+    const std::string name = hostDisplayName(url);
+    stopPlayback();
+    announce(i18n_.format("radio_stopped", {{"name", name}}), {}, true);
+}
+
+void MainWindow::copyRadioLink() {
+    const std::string url = liveUrl();
+    if (url.empty()) {
+        announce(i18n_.t("radio_nothing_playing"), {}, true);
+        return;
+    }
+    if (!wxTheClipboard->Open()) {
+        announce(i18n_.t("radio_copy_failed"), {}, true);
+        return;
+    }
+    wxTheClipboard->SetData(new wxTextDataObject(wxU8(url)));
+    wxTheClipboard->Flush();
+    wxTheClipboard->Close();
+    announce(i18n_.format("radio_link_copied", {{"name", hostDisplayName(url)}}), {}, true);
+}
+
+void MainWindow::pollStreamTitle() {
+    // «ما يُذاع الآن» يتغير أثناء البث: يُعلن التغيير الفعلي وحده.
+    if (liveUrl().empty() || state_ != ump::PlayerState::Playing) {
+        return;
+    }
+    const std::string title = engine_.streamTitle();
+    if (title.empty() || title == lastStreamTitle_) {
+        return;
+    }
+    lastStreamTitle_ = title;
+    const std::string text = i18n_.format("announce_stream_title", {{"title", title}});
+    SetStatusText(wxU8(text), 0);
+    // وفي عنوان النافذة، فيراه المبصر في شريط المهام.
+    streamNowPath_ = currentPath_;
+    streamNowTitle_ = title;
+    updateWindowTitle();
+    announce(text, "announce_stream_title");
+}
+
+void MainWindow::announceStreamTitle() {
+    if (liveUrl().empty()) {
+        announce(i18n_.t("announce_not_a_stream"), {}, true);
+        return;
+    }
+    const std::string title = engine_.streamTitle();
+    announce(title.empty() ? i18n_.t("announce_no_stream_title")
+                           : i18n_.format("announce_stream_title", {{"title", title}}),
+             {}, true);
 }
 
 bool MainWindow::deferUntilDurationKnown(std::function<void()> action) {

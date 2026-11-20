@@ -15,6 +15,7 @@
 
 #include "core/chapters.h"
 #include "core/history.h"
+#include "core/radio_library.h"
 #include "core/media_analysis.h"
 #include "core/subtitles.h"
 
@@ -240,6 +241,21 @@ private:
     void exportSettings();
     void importSettings();
     void exportDiagnostics();
+
+    // الراديو (gui/radio_mixin.py).
+    ump::RadioLibrary& radioLibrary();
+    bool radioEnabled() const;
+    std::function<void()> radioGuard(std::function<void()> action);
+    void toggleRadioEnabled();
+    std::string liveUrl() const;
+    void playRadioStation(const ump::RadioStation& station, const std::vector<ump::RadioStation>& ring);
+    std::vector<ump::RadioStation> stationRingFor(const std::string& url);
+    bool cycleStation(int step);
+    void cycleFavorite(int step);
+    void stopRadio();
+    void copyRadioLink();
+    void pollStreamTitle();
+    void announceStreamTitle();
     void handleEnded();
     void savePosition();
     void announce(const std::string& text, const std::string& settingKey = {},
@@ -315,6 +331,14 @@ private:
     int sleepFadeFrom_ = -1;  // الصوت قبل الخفض، أو -1
 
     ump::ListeningHistory history_;
+
+    std::unique_ptr<ump::RadioLibrary> radioLibrary_;
+    std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
+    std::vector<ump::RadioStation> stationRing_;
+    std::string lastStreamTitle_;
+    std::string streamNowPath_;
+    std::string streamNowTitle_;
+    int streamPollTicks_ = 0;
 
     std::optional<double> loopStart_;
     std::optional<std::pair<double, double>> loop_;

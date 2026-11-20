@@ -26,6 +26,7 @@ bool isMediaFile(const std::string& path);
 
 // اسم العرض: اسم الملف بلا امتداد، أو الرابط كما هو.
 std::string displayName(const std::string& path);
+std::string streamDisplayName(const std::string& url);
 
 // m:ss أو h:mm:ss، كما في gui/format_utils.py.
 std::string formatTime(double seconds);

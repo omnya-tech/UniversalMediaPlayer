@@ -73,6 +73,7 @@ struct Engine::Impl {
     std::optional<Engine::Equalizer> equalizer;  // تحت apiMutex
     std::string audioDevice;                     // تحت apiMutex
     std::atomic<bool> fastSilence{false};
+    std::atomic<bool> isStream{false};
 
     void applyEqualizerLocked();
 
@@ -299,6 +300,7 @@ bool Engine::open(const std::string& mrl, double startSeconds) {
     }
     std::lock_guard<std::mutex> lock(impl_->apiMutex);
     impl_->releasePlayerLocked();
+    impl_->isStream = formats::isStreamUrl(mrl);
 
     libvlc_media_t* media = nullptr;
     if (formats::isStreamUrl(mrl)) {
@@ -465,6 +467,29 @@ std::vector<Chapter> Engine::chapters() const {
         result.push_back(std::move(chapter));
     }
     libvlc_chapter_descriptions_release(descriptions, static_cast<unsigned>(count));
+    return result;
+}
+
+std::string Engine::streamTitle() const {
+    if (!impl_ || !impl_->isStream) return {};
+    std::lock_guard<std::mutex> lock(impl_->apiMutex);
+    if (!impl_->player) return {};
+    libvlc_media_t* media = libvlc_media_player_get_media(impl_->player);
+    if (!media) return {};
+    std::string result;
+    for (libvlc_meta_t meta : {libvlc_meta_NowPlaying, libvlc_meta_Title}) {
+        char* raw = libvlc_media_get_meta(media, meta);
+        std::string value = raw ? raw : "";
+        libvlc_free(raw);
+        const auto first = value.find_first_not_of(" \t\r\n");
+        const auto last = value.find_last_not_of(" \t\r\n");
+        value = first == std::string::npos ? std::string() : value.substr(first, last - first + 1);
+        if (!value.empty() && value.find("://") == std::string::npos) {
+            result = value;
+            break;
+        }
+    }
+    libvlc_media_release(media);
     return result;
 }
 
@@ -726,6 +751,7 @@ bool Engine::isPaused() const { return false; }
 bool Engine::hasMedia() const { return false; }
 void Engine::setVideoWindow(void*) {}
 bool Engine::hasVideoOutput() const { return false; }
+std::string Engine::streamTitle() const { return {}; }
 std::string Engine::version() const { return {}; }
 std::vector<Chapter> Engine::chapters() const { return {}; }
 double Engine::position() const { return 0.0; }

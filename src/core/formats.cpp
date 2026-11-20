@@ -207,15 +207,63 @@ bool isMediaFile(const std::string& path) {
     return isSupportedExtension(extensionOf(path));
 }
 
+std::string streamDisplayName(const std::string& url) {
+    // آخر جزء من المسار، وإلا اسم الموقع (stream_display_name): الرابط كامل
+    // طويل ومزعج في قارئ الشاشة.
+    const auto scheme = url.find("://");
+    if (scheme == std::string::npos) {
+        return url;
+    }
+    const std::string rest = url.substr(scheme + 3);
+    const auto pathStart = rest.find('/');
+    std::string host = rest.substr(0, pathStart);
+    if (const auto at = host.rfind('@'); at != std::string::npos) {
+        host = host.substr(at + 1);
+    }
+    if (const auto colon = host.rfind(':'); colon != std::string::npos && host.find(']') == std::string::npos) {
+        host = host.substr(0, colon);
+    }
+    std::string path = pathStart == std::string::npos ? std::string() : rest.substr(pathStart);
+    if (const auto query = path.find_first_of("?#"); query != std::string::npos) {
+        path = path.substr(0, query);
+    }
+    while (!path.empty() && path.back() == '/') {
+        path.pop_back();
+    }
+    std::string tail = path.substr(path.find_last_of('/') == std::string::npos ? 0 : path.find_last_of('/') + 1);
+    // فك ترميز %xx
+    std::string decoded;
+    for (std::size_t i = 0; i < tail.size(); ++i) {
+        if (tail[i] == '%' && i + 2 < tail.size() && std::isxdigit(static_cast<unsigned char>(tail[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(tail[i + 2]))) {
+            decoded.push_back(static_cast<char>(std::stoi(tail.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else {
+            decoded.push_back(tail[i]);
+        }
+    }
+    std::string lowered = lowerAscii(decoded);
+    for (const char* generic : {"stream", "live", "listen", ";", "index.m3u8", "playlist.m3u8"}) {
+        if (lowered == generic) {
+            decoded.clear();
+        }
+    }
+    if (!decoded.empty()) {
+        return host.empty() ? decoded : decoded + " (" + host + ")";
+    }
+    return host.empty() ? url : host;
+}
+
 std::string displayName(const std::string& path) {
+    // اسم الملف بامتداده (os.path.basename) كما في النسخة البايثون.
     if (path.empty()) {
         return {};
     }
     if (isStreamUrl(path)) {
-        return path;
+        return streamDisplayName(path);
     }
     const auto fsPath = paths::pathFromUtf8(path);
-    return paths::toUtf8(fsPath.stem().wstring());
+    return paths::toUtf8(fsPath.filename().wstring());
 }
 
 std::string formatTime(double seconds) {

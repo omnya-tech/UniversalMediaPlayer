@@ -145,6 +145,7 @@ constexpr Entry kStrings[] = {
     {"language_english", "English", "English"},
     // نصوص خاصة بنسخة C++ (panel_video ناقص من نصوص النسخة البايثون نفسها)
     {"panel_video", "الفيديو", "Video"},
+    {"title_error", "خطأ", "Error"},
     {"cpp_not_ported", "«{feature}»: الميزة دي لسه ما اتنقلتش لنسخة C++.",
      "\"{feature}\" has not been ported to the C++ version yet."},
 };
