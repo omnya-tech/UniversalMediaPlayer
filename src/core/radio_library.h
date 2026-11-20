@@ -59,7 +59,8 @@ public:
 
     // يضيف ما ليس في المكتبة ويرجع عدد المضاف. ما حذفه المستخدم لا يعود
     // بالإضافة التلقائية، ويعود لو أضافه بنفسه (force).
-    std::size_t add(const std::vector<RadioStation>& stations, bool force = false);
+    std::size_t add(const std::vector<RadioStation>& stations, bool force = false,
+                    std::vector<RadioStation>* added = nullptr);
     // يحذف المحطة ويذكرها، فلا تعيدها الإضافة التلقائية.
     void remove(const std::string& uuid);
 
@@ -70,6 +71,15 @@ public:
     void setCountries(const std::vector<RadioCountry>& countries, double when);
     // {الرمز: الاسم الإنجليزي} للبلاد التي في المكتبة محطات منها.
     std::map<std::string, std::string> libraryCountries() const;
+    std::vector<std::string> loadedKeys() const;
+
+    // متتبع الروابط: محطة مكان أخرى (رابط جديد أو بديل)، والمفضلة تتبعها.
+    void update(const std::string& uuid, const RadioStation& station);
+    void markBroken(const std::string& uuid);
+    // تقرير آخر فحص كما تحفظه النسخة البايثون (null لو لا فحص).
+    nlohmann::ordered_json report() const;
+    double lastCheck() const;
+    void setReport(const nlohmann::ordered_json& report, double when);
 
 private:
     // المحطات مقروءة من data_ مرة واحدة حتى يتغير شيء.
@@ -78,6 +88,7 @@ private:
 
     std::filesystem::path path_;
     mutable std::recursive_mutex mutex_;
+    std::mutex saveMutex_;  // الفحص في الخلفية والنافذة يحفظان
     nlohmann::ordered_json data_;
     mutable std::optional<std::vector<RadioStation>> cache_;
 };

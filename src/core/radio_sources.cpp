@@ -11,9 +11,11 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <filesystem>
 #include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <thread>
@@ -44,6 +46,8 @@ constexpr const char* kIcecastUrl = "https://dir.xiph.org/yp.xml";
 constexpr const char* kMp3QuranUrl = "https://www.mp3quran.net/api/v3/radios";
 constexpr const char* kSomaFmUrl = "https://somafm.com/channels.json";
 constexpr const char* kLautFmSearchUrl = "https://api.laut.fm/search/stations";
+constexpr const char* kLautFmStationUrl = "https://api.laut.fm/station/";
+constexpr std::size_t kUuidsPerRequest = 300;
 constexpr int kLautFmLimit = 100;
 constexpr std::size_t kSearchLimit = 300;
 constexpr std::size_t kBrowserRequests = 4;
@@ -691,6 +695,35 @@ std::vector<RadioStation> catalog(const std::string& source) {
 
 // ------------------------------------------------------------------ laut.fm
 
+std::optional<RadioStation> lautFmStation(const json& station) {
+    if (!station.is_object()) {
+        return std::nullopt;
+    }
+    const std::string name = str(station, "name");
+    const std::string url = clean(str(station, "stream_url"));
+    if (name.empty() || url.empty()) {
+        return std::nullopt;
+    }
+    RadioStation s;
+    s.uuid = std::string(kLautFm) + ":" + name;
+    const std::string display = str(station, "display_name");
+    s.name = clean(display.empty() ? name : display);
+    s.url = url;
+    s.codec = "MP3";
+    std::vector<std::string> genres;
+    if (station.contains("genres") && station["genres"].is_array()) {
+        for (const auto& genre : station["genres"]) {
+            if (genre.is_string() && !genre.get<std::string>().empty()) {
+                genres.push_back(genre.get<std::string>());
+            }
+        }
+    }
+    s.tags = arabic::join(genres, ",");
+    s.ok = !(station.contains("active") && station["active"].is_boolean() && !station["active"].get<bool>());
+    s.source = kLautFm;
+    return s;
+}
+
 std::vector<RadioStation> lautFmSearch(const std::string& text) {
     const json data = getJson(std::string(kLautFmSearchUrl) + "?" +
                               http::urlencode({{"query", text}, {"limit", std::to_string(kLautFmLimit)}}));
@@ -707,34 +740,12 @@ std::vector<RadioStation> lautFmSearch(const std::string& text) {
             if (!item.is_object() || !item.contains("station") || !item["station"].is_object()) {
                 continue;
             }
-            const json& station = item["station"];
-            const std::string name = str(station, "name");
-            const std::string url = clean(str(station, "stream_url"));
-            if (name.empty() || url.empty()) {
+            auto station = lautFmStation(item["station"]);
+            if (!station || seen.count(station->uuid)) {
                 continue;
             }
-            RadioStation s;
-            s.uuid = std::string(kLautFm) + ":" + name;
-            if (seen.count(s.uuid)) {
-                continue;
-            }
-            seen.insert(s.uuid);
-            const std::string display = str(station, "display_name");
-            s.name = clean(display.empty() ? name : display);
-            s.url = url;
-            s.codec = "MP3";
-            std::vector<std::string> genres;
-            if (station.contains("genres") && station["genres"].is_array()) {
-                for (const auto& genre : station["genres"]) {
-                    if (genre.is_string() && !genre.get<std::string>().empty()) {
-                        genres.push_back(genre.get<std::string>());
-                    }
-                }
-            }
-            s.tags = arabic::join(genres, ",");
-            s.ok = !(station.contains("active") && station["active"].is_boolean() && !station["active"].get<bool>());
-            s.source = kLautFm;
-            stations.push_back(std::move(s));
+            seen.insert(station->uuid);
+            stations.push_back(std::move(*station));
         }
     }
     return stations;
@@ -1076,13 +1087,77 @@ std::vector<RadioCountry> countries() {
 }
 
 void reportClick(const std::string& uuid) {
-    if (uuid.empty() || uuid.find(':') != std::string::npos) {
+    if (uuid.empty() || sourceOf(uuid) != kRadioBrowser) {
         return;  // من غير radio-browser
     }
     try {
         browserRequest("/json/url/" + http::quote(uuid));
     } catch (const std::exception&) {
     }
+}
+
+std::string sourceOf(const std::string& uuid) {
+    const auto colon = uuid.find(':');
+    if (colon != std::string::npos) {
+        const std::string prefix = uuid.substr(0, colon);
+        if (prefix == kManual || std::find(sources().begin(), sources().end(), prefix) != sources().end()) {
+            return prefix;
+        }
+    }
+    return kRadioBrowser;
+}
+
+std::vector<RadioStation> search(const std::string& text) { return searchAll(text, {}, {}).stations; }
+
+std::map<std::string, RadioStation> byUuids(const std::vector<std::string>& uuids) {
+    std::map<std::string, std::vector<std::string>> groups;
+    for (const auto& uuid : uuids) {
+        if (!uuid.empty()) {
+            groups[sourceOf(uuid)].push_back(uuid);
+        }
+    }
+    std::map<std::string, RadioStation> found;
+    // radio-browser بطلبات POST مجمّعة: آلاف المعرّفات لا تسعها خانة الرابط
+    const auto& browser = groups[kRadioBrowser];
+    for (std::size_t start = 0; start < browser.size(); start += kUuidsPerRequest) {
+        const std::vector<std::string> chunk(
+            browser.begin() + static_cast<std::ptrdiff_t>(start),
+            browser.begin() + static_cast<std::ptrdiff_t>(std::min(browser.size(), start + kUuidsPerRequest)));
+        const json data = browserRequest("/json/stations/byuuid", {}, http::urlencode({{"uuids", arabic::join(chunk, ",")}}));
+        for (auto& station : browserStations(data)) {
+            found[station.uuid] = station;
+        }
+    }
+    for (const auto& [source, wanted] : groups) {
+        if (source == kRadioBrowser || source == kManual || wanted.empty()) {
+            continue;
+        }
+        if (source == kLautFm) {
+            for (const auto& uuid : wanted) {
+                try {
+                    const auto station = lautFmStation(getJson(kLautFmStationUrl + http::quote(uuid.substr(uuid.find(':') + 1), "")));
+                    if (station) {
+                        found[station->uuid] = *station;
+                    }
+                } catch (const std::exception&) {
+                }
+            }
+            continue;
+        }
+        try {
+            std::map<std::string, RadioStation> current;
+            for (auto& station : catalog(source)) {
+                current[station.uuid] = std::move(station);
+            }
+            for (const auto& uuid : wanted) {
+                if (const auto it = current.find(uuid); it != current.end()) {
+                    found[uuid] = it->second;
+                }
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    return found;
 }
 
 SearchResult searchAll(const std::string& text, const std::vector<std::string>& wanted,

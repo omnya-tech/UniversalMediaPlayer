@@ -26,10 +26,11 @@ struct HandleCloser {
 };
 using Handle = std::unique_ptr<void, HandleCloser>;
 
-std::string lastError(const char* step) {
+Error lastError(const char* step) {
+    const DWORD code = GetLastError();
     char text[64] = {};
-    std::snprintf(text, sizeof(text), "%s failed (%lu)", step, GetLastError());
-    return text;
+    std::snprintf(text, sizeof(text), "%s failed (%lu)", step, code);
+    return Error(text, code);
 }
 
 // جلسة واحدة لكل الطلبات (WinHTTP يسمح باستعمالها من أكثر من خيط).
@@ -54,7 +55,7 @@ HINTERNET session() {
 std::string fetch(const Request& request) {
     HINTERNET root = session();
     if (!root) {
-        throw Error(lastError("WinHttpOpen"));
+        throw (lastError("WinHttpOpen"));
     }
     const std::wstring url = arabic::widen(request.url);
     URL_COMPONENTS parts{};
@@ -63,7 +64,7 @@ std::string fetch(const Request& request) {
     parts.dwUrlPathLength = static_cast<DWORD>(-1);
     parts.dwExtraInfoLength = static_cast<DWORD>(-1);
     if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts)) {
-        throw Error(lastError("WinHttpCrackUrl"));
+        throw (lastError("WinHttpCrackUrl"));
     }
     const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
@@ -75,15 +76,18 @@ std::string fetch(const Request& request) {
 
     Handle connection(WinHttpConnect(root, host.c_str(), parts.nPort, 0));
     if (!connection) {
-        throw Error(lastError("WinHttpConnect"));
+        throw (lastError("WinHttpConnect"));
     }
     const bool post = !request.formBody.empty();
     Handle handle(WinHttpOpenRequest(connection.get(), post ? L"POST" : L"GET", path.c_str(), nullptr,
                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                      secure ? WINHTTP_FLAG_SECURE : 0));
     if (!handle) {
-        throw Error(lastError("WinHttpOpenRequest"));
+        throw (lastError("WinHttpOpenRequest"));
     }
+    // روابط البث تحيل كثيرًا من https إلى http
+    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(handle.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
     const int timeout = request.timeoutSeconds * 1000;
     WinHttpSetTimeouts(handle.get(), timeout, timeout, timeout, timeout);
     std::wstring headers = L"Accept: " + arabic::widen(request.accept) + L"\r\n";
@@ -94,10 +98,18 @@ std::string fetch(const Request& request) {
                             post ? const_cast<char*>(request.formBody.data()) : WINHTTP_NO_REQUEST_DATA,
                             static_cast<DWORD>(request.formBody.size()), static_cast<DWORD>(request.formBody.size()),
                             0)) {
-        throw Error(lastError("WinHttpSendRequest"));
+        throw (lastError("WinHttpSendRequest"));
     }
     if (!WinHttpReceiveResponse(handle.get(), nullptr)) {
-        throw Error(lastError("WinHttpReceiveResponse"));
+        throw (lastError("WinHttpReceiveResponse"));
+    }
+    if (request.contentType) {
+        wchar_t type[256] = {};
+        DWORD typeSize = sizeof(type);
+        if (WinHttpQueryHeaders(handle.get(), WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, type,
+                                &typeSize, WINHTTP_NO_HEADER_INDEX)) {
+            *request.contentType = arabic::narrow(type);
+        }
     }
     DWORD status = 0;
     DWORD size = sizeof(status);
@@ -110,7 +122,7 @@ std::string fetch(const Request& request) {
     while (body.size() < request.maxBytes) {
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(handle.get(), &available)) {
-            throw Error(lastError("WinHttpQueryDataAvailable"));
+            throw (lastError("WinHttpQueryDataAvailable"));
         }
         if (available == 0) {
             break;
@@ -121,7 +133,7 @@ std::string fetch(const Request& request) {
         body.resize(offset + wanted);
         DWORD read = 0;
         if (!WinHttpReadData(handle.get(), body.data() + offset, wanted, &read)) {
-            throw Error(lastError("WinHttpReadData"));
+            throw (lastError("WinHttpReadData"));
         }
         body.resize(offset + read);
         if (read == 0) {

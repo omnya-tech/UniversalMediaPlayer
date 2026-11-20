@@ -220,6 +220,22 @@ std::vector<std::string> Settings::textList(const char* key) const {
     return result;
 }
 
+void Settings::setTextList(const char* key, const std::vector<std::string>& values) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto list = nlohmann::ordered_json::array();
+    for (const auto& value : values) {
+        list.push_back(value);
+    }
+    data_[key] = std::move(list);
+    dirty_ = true;
+}
+
+nlohmann::ordered_json Settings::jsonValue(const char* key) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = data_.find(key);
+    return it == data_.end() ? nlohmann::ordered_json() : *it;
+}
+
 bool Settings::hasList(const char* key) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = data_.find(key);

@@ -80,6 +80,12 @@ public:
     void radioCopyLink(const ump::RadioStation& station) override { copyLink(station.url, station.name); }
     void radioAnnounce(const std::string& text) override { announce(text, {}, true); }
     void radioNotPorted(const std::string& feature) override;
+    bool radioStartCheck(bool automatic) override;
+    bool radioCheckRunning() const override { return radioCheckRunning_; }
+    void radioSetProgressListener(std::function<void(const std::string&)> listener) override {
+        radioProgressListener_ = std::move(listener);
+    }
+    void radioOpenTracker() override;
 
 private:
     enum {
@@ -274,6 +280,10 @@ private:
     void configureRadioSources();
     void showRadioDialog();
     void showRadioSearch();
+    void showRadioSettings();
+    void setRadioEnabled(bool enabled, bool announceChange);
+    void radioCheckIfDue(bool atStartup);
+    void radioCheckDone(const nlohmann::ordered_json& report, bool failed, bool automatic);
     void pollStreamTitle();
     void announceStreamTitle();
     void handleEnded();
@@ -352,7 +362,10 @@ private:
 
     ump::ListeningHistory history_;
 
-    std::unique_ptr<ump::RadioLibrary> radioLibrary_;
+    std::shared_ptr<ump::RadioLibrary> radioLibrary_;
+    bool radioCheckRunning_ = false;
+    std::function<void(const std::string&)> radioProgressListener_;
+    wxTimer radioCheckTimer_;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

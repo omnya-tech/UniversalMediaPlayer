@@ -2,6 +2,7 @@
 
 #include <wx/wx.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,6 +33,12 @@ public:
     virtual void radioCopyLink(const ump::RadioStation& station) = 0;
     virtual void radioAnnounce(const std::string& text) = 0;
     virtual void radioNotPorted(const std::string& feature) = 0;
+    // متتبع الروابط: يبدأ الفحص في الخلفية (false لو فحص آخر يعمل)، ومراحله
+    // تصل لمستمع واحد (نافذة المتتبع وهي مفتوحة).
+    virtual bool radioStartCheck(bool automatic) = 0;
+    virtual bool radioCheckRunning() const = 0;
+    virtual void radioSetProgressListener(std::function<void(const std::string&)> listener) = 0;
+    virtual void radioOpenTracker() = 0;
 };
 
 // سطر المحطة: الاسم ثم البلد والصيغة والجودة، و«لا تعمل» إن كانت.

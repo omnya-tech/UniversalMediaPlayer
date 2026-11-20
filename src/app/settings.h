@@ -126,6 +126,9 @@ public:
     // قائمة نصوص من الملف، وهل المفتاح قائمة أصلًا.
     std::vector<std::string> textList(const char* key) const;
     bool hasList(const char* key) const;
+    void setTextList(const char* key, const std::vector<std::string>& values);
+    // القيمة كما في الملف (null لو غائبة)، للقيم المركّبة.
+    nlohmann::ordered_json jsonValue(const char* key) const;
 
     // اختصار غيّره المستخدم من خيارات النسخة البايثون (custom_shortcuts)،
     // أو "" إن لم يغيّره.

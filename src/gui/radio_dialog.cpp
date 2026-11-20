@@ -193,10 +193,16 @@ RadioDialog::RadioDialog(wxWindow* parent, RadioHost& host)
     addFavoriteButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { addFavorite(); });
     removeStationButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { removeStation(); });
     removeFavoriteButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { removeFavorite(); });
-    // الحفظ في الخلفية ومتتبع الروابط لم يُنقلا بعد
+    // الحفظ في الخلفية لم يُنقل بعد
     backgroundButton_->Bind(wxEVT_BUTTON,
                             [this](wxCommandEvent&) { host_.radioNotPorted(i18n_.t("radio_btn_background")); });
-    trackerButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { host_.radioNotPorted(i18n_.t("radio_btn_tracker")); });
+    trackerButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        host_.radioOpenTracker();
+        // المتتبع ربما غيّر المحطات أو أضاف
+        fillStations(currentCode());
+        refreshFavorites(std::max(0, favoritesList_->GetSelection()));
+        trackerButton_->SetFocus();
+    });
     stationsList_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { refreshButtons(); });
     favoritesList_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { refreshButtons(); });
     copyLinkButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {

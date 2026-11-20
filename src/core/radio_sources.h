@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,6 +44,14 @@ std::vector<RadioStation> byCountry(const std::string& code);
 // أشهر محطات العالم.
 std::vector<RadioStation> worldTop();
 std::vector<RadioCountry> countries();
+// بحث في كل الأدلة المستعملة (للمتتبع حين يبحث عن بديل، ونافذته).
+std::vector<RadioStation> search(const std::string& text);
+// {المعرّف: المحطة كما في مصدرها الآن}. radio-browser لا يرد: DirectoryError.
+// مصدر آخر لا يرد: محطاته لا ترجع، فيفحصها المتتبع من الجهاز.
+std::map<std::string, RadioStation> byUuids(const std::vector<std::string>& uuids);
+// مصدر المحطة من معرّفها («mp3quran:12»)؛ ما بلا بادئة من radio-browser.
+std::string sourceOf(const std::string& uuid);
+
 // radio-browser وحده يطلب أن يُبلَّغ بالتشغيل؛ الفشل لا يهم.
 void reportClick(const std::string& uuid);
 

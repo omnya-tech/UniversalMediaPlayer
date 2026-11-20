@@ -38,6 +38,8 @@
 #include "core/formats.h"
 #include "gui/equalizer_dialog.h"
 #include "core/radio_sources.h"
+#include "core/radio_tracker.h"
+#include "gui/radio_tracker_dialog.h"
 #include "gui/history_dialog.h"
 #include "gui/player_icons.h"
 #include "gui/sleep_timer_dialog.h"
@@ -434,6 +436,14 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
     timer_.Start(kTimerMilliseconds);
 
     registerGlobalMediaKeys();
+    // متتبع الروابط التلقائي: أول مراجعة بعد 20 ثانية، ثم كل ساعة
+    radioCheckTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        static bool first = true;
+        radioCheckIfDue(first);
+        first = false;
+        radioCheckTimer_.StartOnce(60 * 60 * 1000);
+    });
+    radioCheckTimer_.StartOnce(20 * 1000);
     restoreEqualizer();
     if (const std::string device = settings_.text("audio_device", ""); !device.empty()) {
         engine_.setAudioDevice(device);
@@ -447,6 +457,7 @@ MainWindow::~MainWindow() {
     *alive_ = false;
     closing_ = true;
     timer_.Stop();
+    radioCheckTimer_.Stop();
     engine_.setStateHandler({});
     engine_.setErrorHandler({});
     engine_.setLengthHandler({});
@@ -754,8 +765,8 @@ void MainWindow::buildMenu() {
         radioMenu->AppendSeparator();
         addItem(radioMenu, t("menu_radio_directory"), "radio", radioGuard([this] { showRadioDialog(); }));
         addItem(radioMenu, t("menu_radio_search"), "radio_search", radioGuard([this] { showRadioSearch(); }));
-        addPending(radioMenu, t("menu_radio_tracker"), nullptr);
-        addPending(radioMenu, t("menu_radio_settings"), nullptr);
+        addItem(radioMenu, t("menu_radio_tracker"), nullptr, radioGuard([this] { radioOpenTracker(); }));
+        addItem(radioMenu, t("menu_radio_settings"), nullptr, [this] { showRadioSettings(); });
         addItem(radioMenu, t("menu_radio_stop"), "radio_stop", radioGuard([this] { stopRadio(); }));
         addItem(radioMenu, t("menu_radio_copy_link"), "radio_copy_link",
                 radioGuard([this] { copyRadioLink(); }));
@@ -1117,6 +1128,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
         return;
     }
     closing_ = true;
+    *alive_ = false;  // فحص الراديو في الخلفية يتوقف
     if (stopServerCallback) {
         stopServerCallback();
     }
@@ -2939,7 +2951,7 @@ void MainWindow::onFastSilenceTimer() {
 
 ump::RadioLibrary& MainWindow::radioLibrary() {
     if (!radioLibrary_) {
-        radioLibrary_ = std::make_unique<ump::RadioLibrary>(ump::paths::appDataDir() / L"radio_stations.json");
+        radioLibrary_ = std::make_shared<ump::RadioLibrary>(ump::paths::appDataDir() / L"radio_stations.json");
     }
     return *radioLibrary_;
 }
@@ -2957,10 +2969,14 @@ std::function<void()> MainWindow::radioGuard(std::function<void()> action) {
     };
 }
 
-void MainWindow::toggleRadioEnabled() {
+void MainWindow::toggleRadioEnabled() { setRadioEnabled(!radioEnabled(), true); }
+
+void MainWindow::setRadioEnabled(bool enabled, bool announceChange) {
     // الإيقاف: المحطة المسموعة تتوقف، وقائمة «الراديو» تختفي. المحطات
     // والمفضلة تبقى كما هي وتعود كلها عند التشغيل.
-    const bool enabled = !radioEnabled();
+    if (enabled == radioEnabled()) {
+        return;
+    }
     settings_.setFlag("radio_enabled", enabled);
     settings_.save();
     if (!enabled && !liveUrl().empty()) {
@@ -2971,7 +2987,9 @@ void MainWindow::toggleRadioEnabled() {
             buildMenu();
         }
     });
-    announce(i18n_.t(enabled ? "radio_enabled_on" : "radio_enabled_off"), {}, true);
+    if (announceChange) {
+        announce(i18n_.t(enabled ? "radio_enabled_on" : "radio_enabled_off"), {}, true);
+    }
 }
 
 std::string MainWindow::liveUrl() const {
@@ -3102,6 +3120,113 @@ void MainWindow::copyLink(const std::string& url, const std::string& name) {
     wxTheClipboard->Flush();
     wxTheClipboard->Close();
     announce(i18n_.format("radio_link_copied", {{"name", name}}), {}, true);
+}
+
+void MainWindow::showRadioSettings() {
+    bool enabled = radioEnabled();
+    {
+        RadioSettingsDialog dialog(this, settings_, i18n_);
+        if (dialog.ShowModal() != wxID_OK) {
+            SetFocus();
+            return;
+        }
+        enabled = dialog.applyToSettings();
+    }
+    // ما يتغير فورًا بعد الحفظ
+    configureRadioSources();
+    updateWindowTitle();
+    setRadioEnabled(enabled, false);
+    announce(i18n_.t("radio_settings_saved"), {}, true);
+    SetFocus();
+}
+
+void MainWindow::radioOpenTracker() {
+    configureRadioSources();
+    {
+        RadioTrackerDialog dialog(this, *this);
+        dialog.ShowModal();
+    }
+    SetFocus();
+}
+
+void MainWindow::radioCheckIfDue(bool atStartup) {
+    if (closing_ || radioCheckRunning_ || !radioEnabled()) {
+        return;  // الراديو متوقف: لا فحص تلقائي حتى يُشغَّل
+    }
+    auto& library = radioLibrary();
+    if (!library.size()) {
+        return;
+    }
+    const double now =
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (ump::radio_tracker::isDue(settings_.text("radio_check_frequency", ump::radio_tracker::kDefaultFrequency),
+                                  library.lastCheck(), now, atStartup)) {
+        radioStartCheck(true);
+    }
+}
+
+bool MainWindow::radioStartCheck(bool automatic) {
+    if (radioCheckRunning_) {
+        return false;
+    }
+    configureRadioSources();
+    radioLibrary();
+    radioCheckRunning_ = true;
+    const auto library = radioLibrary_;  // يبقى ولو أُغلقت النافذة والفحص يعمل
+    const auto alive = alive_;
+    const bool autoReplace = settings_.flag("radio_auto_replace", true);
+    std::thread([this, library, alive, autoReplace, automatic] {
+        const auto post = [alive](std::function<void()> action) {
+            if (*alive && wxTheApp) {
+                wxTheApp->CallAfter([alive, action] {
+                    if (*alive) {
+                        action();
+                    }
+                });
+            }
+        };
+        ump::radio_tracker::Options options;
+        options.autoReplace = autoReplace;
+        options.cancel = [alive] { return !*alive; };
+        options.progress = [this, post](const std::string& stage) {
+            post([this, stage] {
+                if (radioProgressListener_) {
+                    radioProgressListener_(stage);
+                }
+            });
+        };
+        nlohmann::ordered_json report;
+        bool failed = false;
+        try {
+            report = ump::radio_tracker::check(*library, options);
+        } catch (const ump::radio_tracker::Cancelled&) {
+            return;
+        } catch (const std::exception& error) {
+            ump::logging::warning(std::string("تعذّر فحص روابط الراديو: ") + error.what());
+            failed = true;
+        }
+        post([this, report, failed, automatic] { radioCheckDone(report, failed, automatic); });
+    }).detach();
+    return true;
+}
+
+void MainWindow::radioCheckDone(const nlohmann::ordered_json& report, bool failed, bool automatic) {
+    radioCheckRunning_ = false;
+    if (closing_) {
+        return;
+    }
+    if (radioProgressListener_) {
+        radioProgressListener_(failed ? "failed" : "done");
+    }
+    // الفحص التلقائي يتكلم فقط لو تغيّر شيء، أو فشل
+    if (automatic && failed) {
+        announce(i18n_.t("tracker_auto_failed"));
+    } else if (automatic) {
+        const std::string text = ump::radio_tracker::summary(report, i18n_);
+        if (!text.empty()) {
+            announce(text);
+        }
+    }
 }
 
 void MainWindow::radioNotPorted(const std::string& feature) { notPorted(featureName(feature)); }
