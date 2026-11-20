@@ -124,6 +124,7 @@ set(UMP_SOURCES
     src/gui/editor_player.cpp
     src/gui/media_editor_dialog.cpp
     src/gui/main_window_editor.cpp
+    src/gui/options_dialog.cpp
     src/gui/recorder_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp

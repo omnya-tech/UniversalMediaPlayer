@@ -8,6 +8,7 @@
 #include "core/formats.h"
 #include "gui/editor_hotkeys.h"
 #include "gui/main_window.h"
+#include "gui/options_dialog.h"
 
 namespace {
 
@@ -86,8 +87,8 @@ MediaEditorFrame* MainWindow::ensureMediaEditor() {
     MediaEditorFrame::Hooks hooks;
     hooks.announce = [this](const std::string& text) { announce(text, {}, true); };
     hooks.onHotkeysToggled = [this](bool enabled) { setEditorHotkeysEnabled(enabled); };
-    // «إعدادات المحرر» تفتح الخيارات على تبويبه: الخيارات لم تُنقل بعد
-    hooks.openSettings = [this] { notPorted(i18n_.t("menu_options")); };
+    // «إعدادات المحرر» تفتح الخيارات على تبويبه
+    hooks.openSettings = [this] { showOptions(OptionsDialog::kEditorTab); };
     hooks.releaseElsewhere = [this](const std::string& path) { return releaseForEdit(path); };
     mediaEditor_ = new MediaEditorFrame(i18n_, settings_, std::move(hooks));
     return mediaEditor_;
@@ -223,4 +224,64 @@ bool MainWindow::onEditorHotkey(int hotkeyId) {
     }
     announce(message, {}, true);
     return true;
+}
+
+void MainWindow::showOptions(int tab) {
+    const std::string oldSkipLevel = skipLevelName();
+    bool languageChanged = false;
+    bool shortcutsChanged = false;
+    bool themeChanged = false;
+    bool radio = radioEnabled();
+    {
+        OptionsDialog dialog(this, i18n_, settings_, [this] { return showRadioSettings(); });
+        if (tab >= 0) {
+            dialog.selectTab(tab);
+        }
+        if (dialog.ShowModal() != wxID_OK) {
+            SetFocus();
+            return;
+        }
+        languageChanged = dialog.applyToSettings();
+        shortcutsChanged = dialog.shortcutsChanged();
+        themeChanged = dialog.themeChanged();
+        radio = dialog.radioEnabled();
+    }
+    // اللغة أو الاختصارات تغيّرت: القوائم تُبنى من جديد بنصوصها، بعد انتهاء
+    // حدث القائمة الذي فتح النافذة (البناء يهدم القائمة الحالية)
+    if (languageChanged || shortcutsChanged) {
+        i18n_.setLanguage(settings_.language());
+        const std::weak_ptr<std::atomic<bool>> alive = alive_;
+        CallAfter([this, alive] {
+            if (auto flag = alive.lock(); flag && *flag) {
+                buildMenu();
+                updateWindowTitle();
+            }
+        });
+    }
+    // تشغيل الراديو أو إيقافه له أثر فوري (المحطة والتسجيلات)
+    setRadioEnabled(radio, false);
+    // مستوى تخطي السكوت الجديد يُطبَّق على الملف المفتوح
+    if (settings_.flag("skip_silence", false) && skipLevelName() != oldSkipLevel && !currentPath_.empty()) {
+        const std::string path = currentPath_;
+        stopSilenceAnalysis();
+        analyzeSilences(path);
+    }
+    unregisterGlobalMediaKeys();
+    registerGlobalMediaKeys();
+    unregisterEditorHotkeys(false);
+    const auto failed = registerEditorHotkeys();
+    refreshEditorHotkeysUi();
+    if (mediaEditor_) {
+        mediaEditor_->applySettings();
+    }
+    std::string message = i18n_.t("options_saved_announcement");
+    if (!failed.empty()) {
+        message += " " + i18n_.format("ghost_failed", {{"keys", joinKeys(failed)}});
+    }
+    announce(message, {}, true);
+    if (themeChanged) {
+        // الوضع الداكن في ويندوز لا يتغير والنوافذ مفتوحة
+        wxMessageBox(wxU8(i18n_.t("options_theme_restart")), wxU8(i18n_.t("options_dialog_title")), wxICON_INFORMATION, this);
+    }
+    SetFocus();
 }

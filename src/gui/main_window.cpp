@@ -907,7 +907,7 @@ void MainWindow::buildMenu() {
 
     // ---------------------------------------------------------------- أدوات
     auto* toolsMenu = new wxMenu();
-    addPending(toolsMenu, t("menu_options"), "options");
+    addItem(toolsMenu, t("menu_options"), "options", [this] { showOptions(); });
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_converter"), nullptr, [this] { showConverter({}); });
     addItem(toolsMenu, t("menu_recorder"), "recorder", [this] { showRecorder(); });
@@ -3278,13 +3278,13 @@ void MainWindow::copyLink(const std::string& url, const std::string& name) {
     announce(i18n_.format("radio_link_copied", {{"name", name}}), {}, true);
 }
 
-void MainWindow::showRadioSettings() {
+bool MainWindow::showRadioSettings() {
     bool enabled = radioEnabled();
     {
         RadioSettingsDialog dialog(this, settings_, i18n_);
         if (dialog.ShowModal() != wxID_OK) {
             SetFocus();
-            return;
+            return false;
         }
         enabled = dialog.applyToSettings();
     }
@@ -3297,6 +3297,7 @@ void MainWindow::showRadioSettings() {
     }
     announce(i18n_.t("radio_settings_saved"), {}, true);
     SetFocus();
+    return true;
 }
 
 void MainWindow::radioOpenTracker() {

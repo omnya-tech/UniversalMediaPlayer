@@ -292,7 +292,7 @@ private:
     void configureRadioSources();
     void showRadioDialog();
     void showRadioSearch();
-    void showRadioSettings();
+    bool showRadioSettings();
 
     // الرجوع في البث والحفظ في الخلفية والتسجيل (gui/main_window_capture.cpp).
     struct TimeshiftState {
@@ -372,6 +372,8 @@ private:
     void quickRecord();
     // محرر الوسائط واختصاراته الشبحية (gui/tools_mixin.py وgui/editor_hotkeys.py).
     void showMediaEditor();
+    // نافذة الخيارات (ToolsMixin._on_options)؛ tab: التبويب الذي تُفتح عليه.
+    void showOptions(int tab = -1);
     MediaEditorFrame* ensureMediaEditor();
     std::function<void()> releaseForEdit(const std::string& path);
     std::vector<std::string> registerEditorHotkeys();
