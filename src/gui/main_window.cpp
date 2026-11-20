@@ -37,6 +37,7 @@
 #include "core/equalizer.h"
 #include "core/formats.h"
 #include "gui/converter_dialog.h"
+#include "gui/recorder_dialog.h"
 #include "gui/equalizer_dialog.h"
 #include "core/radio_sources.h"
 #include "core/radio_tracker.h"
@@ -907,7 +908,7 @@ void MainWindow::buildMenu() {
     addPending(toolsMenu, t("menu_options"), "options");
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_converter"), nullptr, [this] { showConverter({}); });
-    addPending(toolsMenu, t("menu_recorder"), "recorder");
+    addItem(toolsMenu, t("menu_recorder"), "recorder", [this] { showRecorder(); });
     addPending(toolsMenu, t("menu_media_editor"), "media_editor");
     addPending(toolsMenu, i18n_.format("menu_editor_hotkeys", {{"keys", "Ctrl+Alt+Shift+G"}}),
                nullptr, wxITEM_CHECK, settings_.flag("enable_editor_hotkeys", true));
@@ -1524,6 +1525,18 @@ void MainWindow::showConverter(const std::vector<std::string>& files) {
     converter_ = new ConverterFrame(i18n_, settings_, [this](const std::string& text) { announce(text, {}, true); }, files);
     converter_->Show();
     converter_->Raise();
+}
+
+void MainWindow::showRecorder() {
+    // نافذة مستقلة واحدة؛ فتحها وهي مفتوحة يبدأ التسجيل أو يوقفه (Ctrl+R)
+    if (recorder_) {
+        recorder_->Show();
+        recorder_->Raise();
+        return;
+    }
+    recorder_ = new RecorderFrame(i18n_, settings_, [this](const std::string& text) { announce(text, {}, true); });
+    recorder_->Show();
+    recorder_->Raise();
 }
 
 void MainWindow::startForScheduledRecording() {

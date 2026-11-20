@@ -1,0 +1,124 @@
+#pragma once
+
+#include <wx/wx.h>
+
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "app/i18n.h"
+#include "core/audio_devices.h"
+#include "core/audio_recorder.h"
+
+namespace ump {
+class Settings;
+}
+class wxSlider;
+
+// مؤشر المستوى المرئي (gui/recorder_widgets._LevelMeter).
+class LevelMeter : public wxPanel {
+public:
+    explicit LevelMeter(wxWindow* parent);
+    void setLevel(double rms, double peak);
+    bool AcceptsFocus() const override { return false; }
+
+private:
+    void onPaint(wxPaintEvent& event);
+    double rms_ = 0;
+    double peak_ = 0;
+};
+
+// نافذة مسجّل الصوت (gui/audio_recorder_dialog.py): نافذة مستقلة لها زرها في
+// شريط المهام.
+class RecorderFrame : public wxFrame {
+public:
+    using Announce = std::function<void(const std::string&)>;
+    RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Announce announce);
+    ~RecorderFrame() override;
+    void toggleRecording();
+
+private:
+    void buildUi();
+    void populateDevices();
+    void refreshCapabilities();
+    void refreshMicLevel();
+    void rememberDeviceProfile();
+    void onFormatChange();
+    void refreshBitrates(long long preferred);
+    long long currentBitrate() const;
+    std::string selectedEnhance() const;
+    std::string selectedGate() const;
+    double selectedPause() const;
+    int selectedBitDepth() const;
+    int selectedRate() const;
+    void syncGatePause();
+    void startRecording();
+    void pauseResume();
+    void performStop();
+    void setRecordingControls(bool recording);
+    void addMark();
+    void announceLevel();
+    void startMicCheck();
+    void finishMicCheck();
+    void showMicCheckResult(const std::string& message, const std::string& details);
+    void onClose(wxCloseEvent& event);
+    void say(const std::string& text);
+
+    const ump::I18n& i18n_;
+    ump::Settings& settings_;
+    Announce announce_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::unique_ptr<ump::recorder::AudioRecorder> recorder_;
+    std::vector<ump::audio_devices::Device> devices_;
+    std::vector<int> rates_;
+    std::unique_ptr<ump::audio_devices::MicLevel> micLevel_;
+    std::set<std::string> announcedDevices_;
+    std::filesystem::path outputPath_;
+    std::filesystem::path tempPath_;
+    bool outputIsDefault_ = true;
+    std::vector<double> marks_;
+    std::vector<long long> bitrateValues_;
+    std::atomic<double> lastRms_{0};
+    std::atomic<double> lastPeak_{0};
+    bool clippingShown_ = false;
+    bool micChecking_ = false;
+    int micCheckRemaining_ = 0;
+    std::filesystem::path micCheckPath_;
+    int micCheckRate_ = 0;
+    int micCheckChannels_ = 1;
+    int micCheckDepth_ = 16;
+    wxTimer uiTimer_;
+    wxTimer micCheckTimer_;
+
+    wxStaticText* elapsed_ = nullptr;
+    LevelMeter* meter_ = nullptr;
+    wxStaticText* clippingWarning_ = nullptr;
+    wxChoice* deviceChoice_ = nullptr;
+    wxStaticText* micLevelLabel_ = nullptr;
+    wxSlider* micLevelSlider_ = nullptr;
+    wxStaticText* micLevelValue_ = nullptr;
+    wxStaticText* micLevelNote_ = nullptr;
+    wxCheckBox* dualCheck_ = nullptr;
+    wxStaticText* secondaryLabel_ = nullptr;
+    wxChoice* secondaryChoice_ = nullptr;
+    wxChoice* rateChoice_ = nullptr;
+    wxChoice* channelsChoice_ = nullptr;
+    wxStaticText* rateNote_ = nullptr;
+    wxChoice* bitDepthChoice_ = nullptr;
+    wxChoice* formatChoice_ = nullptr;
+    wxChoice* enhanceChoice_ = nullptr;
+    wxChoice* gateChoice_ = nullptr;
+    wxChoice* pauseChoice_ = nullptr;
+    wxCheckBox* exclusiveCheck_ = nullptr;
+    wxChoice* bitrateChoice_ = nullptr;
+    wxStaticText* losslessNote_ = nullptr;
+    wxStaticText* outputLabel_ = nullptr;
+    wxButton* recordButton_ = nullptr;
+    wxButton* pauseButton_ = nullptr;
+    wxButton* stopButton_ = nullptr;
+    wxButton* micCheckButton_ = nullptr;
+};

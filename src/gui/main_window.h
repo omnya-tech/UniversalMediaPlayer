@@ -32,6 +32,7 @@
 #include "gui/radio_dialog.h"
 #include <wx/weakref.h>
 #include "gui/converter_dialog.h"
+#include "gui/recorder_dialog.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
 wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
@@ -365,6 +366,7 @@ private:
     void stopScheduledRecordings();
     void removeSchedule(const std::string& id);
     void showSchedules();
+    void showRecorder();
     bool isLiveStream() const;
     bool tryReconnect();
     void reconnectNow();
@@ -483,6 +485,7 @@ private:
     std::string reconnectUrl_;
     wxTimer reconnectTimer_;
     wxWeakRef<ConverterFrame> converter_;
+    wxWeakRef<RecorderFrame> recorder_;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط
     std::vector<ump::RadioStation> stationRing_;
     std::string lastStreamTitle_;

@@ -42,6 +42,8 @@ find_package(wxWidgets CONFIG REQUIRED COMPONENTS core base html adv aui propgri
 find_package(nlohmann_json CONFIG REQUIRED)
 # FFmpeg ثابتة: تحليل السكوت والترجمة الداخلية (وبعدها المحوّل والمسجّل)
 find_package(FFMPEG REQUIRED)
+# PortAudio ثابتة: أجهزة الإدخال للمسجّل (MME وDirectSound وWASAPI)
+find_package(portaudio CONFIG REQUIRED)
 
 # ---------------------------------------------------------------------------
 # VLC لكل معمارية (يجهّزه tools/setup_deps.ps1)
@@ -98,6 +100,9 @@ set(UMP_SOURCES
     src/core/radio_schedule.cpp
     src/core/media_formats.cpp
     src/core/converter.cpp
+    src/core/audio_dsp.cpp
+    src/core/audio_devices.cpp
+    src/core/audio_recorder.cpp
     src/app/output_folders.cpp
     src/core/subtitles.cpp
     src/core/playlist.cpp
@@ -113,6 +118,7 @@ set(UMP_SOURCES
     src/gui/main_window_capture.cpp
     src/gui/main_window_schedule.cpp
     src/gui/converter_dialog.cpp
+    src/gui/recorder_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/accessibility/announcer.cpp
@@ -129,6 +135,7 @@ target_link_libraries(UniversalMediaPlayer PRIVATE
     wx::core wx::base wx::html wx::adv wx::aui wx::propgrid wx::richtext wx::xml
     nlohmann_json::nlohmann_json
     ${FFMPEG_LIBRARIES}
+    portaudio_static
     ws2_32 winhttp bcrypt shell32 ole32 oleaut32 uuid winmm
 )
 

@@ -4,6 +4,7 @@
   "dependencies": [
     "wxwidgets",
     "nlohmann-json",
+    "portaudio",
     {
       "name": "ffmpeg",
       "default-features": false,
