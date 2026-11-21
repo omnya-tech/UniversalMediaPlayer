@@ -8,6 +8,7 @@
 #include <functional>
 #include <thread>
 
+#include "gui/button_icons.h"
 #include "app/output_folders.h"
 #include "app/paths.h"
 #include "app/settings.h"
@@ -167,7 +168,11 @@ RadioTrackerDialog::RadioTrackerDialog(wxWindow* parent, RadioHost& host)
     row->Add(addButton_, 0, wxRIGHT, 6);
     row->Add(tryResultButton_, 0);
     sizer->Add(row, 0, wxLEFT | wxRIGHT, 10);
-    sizer->Add(new wxButton(panel, wxID_CANCEL, t("btn_close")), 0, wxALIGN_RIGHT | wxALL, 10);
+    auto* closeButton = new wxButton(panel, wxID_CANCEL, t("btn_close"));
+    button_icons::decorate({{checkButton_, "refresh"}, {applyButton_, "add"}, {trySuggestionButton_, "play"},
+                            {searchButton_, "search"}, {addButton_, "add"}, {tryResultButton_, "play"},
+                            {closeButton, "clear"}});
+    sizer->Add(closeButton, 0, wxALIGN_RIGHT | wxALL, 10);
 
     panel->SetSizer(sizer);
     auto* outer = new wxBoxSizer(wxVERTICAL);

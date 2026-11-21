@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "gui/button_icons.h"
 #include "app/output_folders.h"
 #include "app/paths.h"
 #include "app/settings.h"
@@ -364,6 +365,9 @@ void RecorderFrame::buildUi() {
     recordButton_ = new wxButton(panel, wxID_ANY, t("recorder_start_button"), wxDefaultPosition, wxSize(130, 42));
     pauseButton_ = new wxButton(panel, wxID_ANY, t("recorder_pause_button"), wxDefaultPosition, wxSize(110, 42));
     stopButton_ = new wxButton(panel, wxID_ANY, t("recorder_stop_button"), wxDefaultPosition, wxSize(130, 42));
+    button_icons::setIcon(recordButton_, "record", false);
+    button_icons::setIcon(pauseButton_, "pause", false);
+    button_icons::setIcon(stopButton_, "stop", false);
     for (wxButton* button : {micCheckButton_, recordButton_, pauseButton_, stopButton_}) {
         button->SetFont(buttonFont);
     }
@@ -777,6 +781,7 @@ void RecorderFrame::startRecording() {
     }
     marks_.clear();
     pauseButton_->SetLabel(wxU8(i18n_.t("recorder_pause_button")));
+    button_icons::setIcon(pauseButton_, "pause", false);
     setRecordingControls(true);
     uiTimer_.Start(200);
     std::string started = i18n_.t("recorder_announce_started");
@@ -790,10 +795,12 @@ void RecorderFrame::pauseResume() {
     if (recorder_->paused()) {
         recorder_->resume();
         pauseButton_->SetLabel(wxU8(i18n_.t("recorder_pause_button")));
+        button_icons::setIcon(pauseButton_, "pause", false);
         say(i18n_.t("recorder_announce_resumed"));
     } else {
         recorder_->pause();
         pauseButton_->SetLabel(wxU8(i18n_.t("recorder_resume_button")));
+        button_icons::setIcon(pauseButton_, "record", false);
         say(i18n_.t("recorder_announce_paused"));
     }
 }

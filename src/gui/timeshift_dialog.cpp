@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "gui/button_icons.h"
 #include "app/settings.h"
 #include "core/arabic_text.h"
 #include "gui/dialogs.h"
@@ -158,7 +159,10 @@ TimeshiftDialog::TimeshiftDialog(wxWindow* parent, const ump::I18n& i18n, ump::S
                                   wxU8(i18n_.format("timeshift_hint", {{"shortcut", hooks_.timeStatusShortcut}})));
     hint->Wrap(520);
     sizer->Add(hint, 0, wxLEFT | wxRIGHT, 10);
-    sizer->Add(new wxButton(panel, wxID_CANCEL, t("btn_close")), 0, wxALIGN_RIGHT | wxALL, 10);
+    auto* closeButton = new wxButton(panel, wxID_CANCEL, t("btn_close"));
+    button_icons::decorate({{playButton_, "play"}, {addCurrentButton, "add"}, {removeButton_, "remove"},
+                            {closeButton, "clear"}});
+    sizer->Add(closeButton, 0, wxALIGN_RIGHT | wxALL, 10);
 
     panel->SetSizer(sizer);
     auto* outer = new wxBoxSizer(wxVERTICAL);

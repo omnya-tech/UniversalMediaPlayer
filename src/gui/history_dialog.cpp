@@ -5,6 +5,7 @@
 #include <ctime>
 #include <filesystem>
 
+#include "gui/button_icons.h"
 #include "app/paths.h"
 #include "app/settings.h"
 #include "core/formats.h"
@@ -90,6 +91,7 @@ HistoryDialog::HistoryDialog(wxWindow* parent, const ump::I18n& i18n, ump::Setti
     openButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("history_btn_open")));
     removeButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("history_btn_remove")));
     clearButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("history_btn_clear")));
+    button_icons::decorate({{openButton_, "play"}, {removeButton_, "remove"}, {clearButton_, "delete"}});
     for (wxButton* button : {openButton_, removeButton_, clearButton_}) {
         row->Add(button, 0, wxRIGHT, 6);
     }

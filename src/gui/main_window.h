@@ -11,6 +11,7 @@
 #include <memory>
 #include <filesystem>
 #include <optional>
+#include <chrono>
 #include <set>
 #include <string>
 #include <vector>
@@ -515,6 +516,7 @@ private:
     int fileInfoTicks_ = 0;
     int indicatorTicks_ = 0;
     std::optional<double> hoverTarget_;
+    std::optional<std::chrono::steady_clock::time_point> pausedAt_;
     std::set<int> editorHotkeyIds_;
     wxMenuItem* editorHotkeysItem_ = nullptr;
     std::map<std::string, std::string> entryTitles_;  // أسماء المحطات بدل الروابط

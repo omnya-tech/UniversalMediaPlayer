@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "gui/button_icons.h"
 #include "app/output_folders.h"
 #include "core/arabic_text.h"
 #include "app/paths.h"
@@ -108,6 +109,7 @@ void ConverterFrame::buildUi() {
     auto* addButton = new wxButton(panel, wxID_ANY, t("converter_add_files_button"));
     auto* removeButton = new wxButton(panel, wxID_ANY, t("converter_remove_files_button"));
     auto* clearButton = new wxButton(panel, wxID_ANY, t("converter_clear_files_button"));
+    button_icons::decorate({{addButton, "add"}, {removeButton, "remove"}, {clearButton, "clear"}});
     fileButtons->Add(addButton, 0, wxRIGHT, 8);
     fileButtons->Add(removeButton, 0, wxRIGHT, 8);
     fileButtons->Add(clearButton, 0);
@@ -231,6 +233,7 @@ void ConverterFrame::buildUi() {
     cancelButton_ = new wxButton(outerPanel, wxID_ANY, t("converter_cancel_button"));
     cancelButton_->Disable();
     auto* closeButton = new wxButton(outerPanel, wxID_CLOSE, t("converter_close_button"));
+    button_icons::decorate({{convertButton_, "play"}, {cancelButton_, "stop"}, {closeButton, "clear"}});
     buttons->Add(convertButton_, 0, wxRIGHT, 8);
     buttons->Add(cancelButton_, 0, wxRIGHT, 8);
     buttons->Add(closeButton, 0);

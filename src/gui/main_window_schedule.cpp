@@ -8,6 +8,7 @@
 #include <functional>
 #include <thread>
 
+#include "gui/button_icons.h"
 #include "app/paths.h"
 #include "core/formats.h"
 #include "gui/main_window.h"
@@ -181,6 +182,7 @@ public:
 
         auto* buttons = new wxStdDialogButtonSizer();
         auto* ok = new wxButton(panel, wxID_OK, wxU8(i18n_.t("schedule_btn_save")));
+        button_icons::setIcon(ok, "clock");
         ok->SetDefault();
         buttons->AddButton(ok);
         buttons->AddButton(new wxButton(panel, wxID_CANCEL, wxU8(i18n_.t("btn_cancel"))));
@@ -434,6 +436,7 @@ void MainWindow::showSchedules() {
     auto* row = new wxBoxSizer(wxHORIZONTAL);
     auto* addButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("schedule_btn_add")));
     auto* removeButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("schedule_btn_remove")));
+    button_icons::decorate({{addButton, "add"}, {removeButton, "delete"}});
     row->Add(addButton, 0, wxRIGHT, 6);
     row->Add(removeButton, 0);
     sizer->Add(row, 0, wxLEFT | wxRIGHT, 10);

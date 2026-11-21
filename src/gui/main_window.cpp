@@ -39,6 +39,7 @@
 #include "gui/converter_dialog.h"
 #include "gui/recorder_dialog.h"
 #include "gui/editor_hotkeys.h"
+#include "core/media_probe.h"
 #include "gui/equalizer_dialog.h"
 #include "core/radio_sources.h"
 #include "core/radio_tracker.h"
@@ -1437,6 +1438,10 @@ void MainWindow::onEngineState(wxThreadEvent& event) {
     if (state == ump::PlayerState::Playing) {
         reconnectAttempt_ = 0;
     }
+    // إيقاف مؤقت من غير زر التشغيل (مؤقت النوم أو مفاتيح الوسائط)
+    if (state == ump::PlayerState::Paused && !pausedAt_) {
+        pausedAt_ = std::chrono::steady_clock::now();
+    }
     SetStatusText(wxU8(i18n_.t(stateKey(state))), 0);
     updatePlayButton();
     updateInfoLabels();
@@ -1860,6 +1865,7 @@ void MainWindow::playCurrent(bool announceFile) {
     }
     currentPath_ = path;
     fileInfoPending_ = false;
+    pausedAt_.reset();
     const bool stream = ump::formats::isStreamUrl(path);
     // مقطع من بث محفوظ: لا يدخل الملفات الأخيرة ولا يُستأنف ولا يُعلن كملف
     const bool timeshiftSegment = isTimeshiftPath(path);
@@ -1868,13 +1874,8 @@ void MainWindow::playCurrent(bool announceFile) {
     if (stream) {
         currentFormat_ = i18n_.t("stream_format");
     } else {
-        std::string extension = ump::formats::extensionOf(path);
-        if (!extension.empty() && extension.front() == '.') {
-            extension.erase(0, 1);
-        }
-        std::transform(extension.begin(), extension.end(), extension.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        currentFormat_ = extension;
+        // الامتداد المعروف، وإلا اسم الصيغة من المحتوى (media_probe.format_label)
+        currentFormat_ = ump::media_probe::formatLabel(path);
     }
 
     double start = 0.0;
@@ -1903,8 +1904,8 @@ void MainWindow::playCurrent(bool announceFile) {
     }
     loadChapters(path);
     loadSubtitles(path);
-    applyMediaLayout(!stream &&
-                     ump::formats::isVideoExtension(ump::formats::extensionOf(path)));
+    // من المحتوى: صوت باسم .mp4 لا يُظهر مساحة فيديو سوداء
+    applyMediaLayout(!stream && ump::media_probe::hasVideo(path));
 
     engine_.setVolume(settings_.volume());
     // السرعة المحفوظة لهذا الملف (file_speeds)، أو العادية.
@@ -1965,9 +1966,25 @@ void MainWindow::togglePlayPause() {
         return;
     }
     if (engine_.isPlaying()) {
+        pausedAt_ = std::chrono::steady_clock::now();
         engine_.pause();
-    } else {
-        engine_.play();
+        return;
+    }
+    // الرجوع الذكي: بعد توقف طويل يرجع ثوانيَ ليتذكر المستخدم آخر ما سمع
+    // (core/smart_rewind.py): 3 بعد دقيقة، و5 بعد عشر دقائق، و10 بعد ساعة
+    int rewind = 0;
+    if (state_ == ump::PlayerState::Paused && pausedAt_ && !ump::formats::isStreamUrl(currentPath_) &&
+        settings_.smartRewind()) {
+        const auto paused =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - *pausedAt_).count();
+        rewind = paused >= 3600 ? 10 : paused >= 600 ? 5 : paused >= 60 ? 3 : 0;
+    }
+    pausedAt_.reset();
+    engine_.play();
+    if (rewind) {
+        engine_.seek(std::max(0.0, effectivePosition() - rewind));
+        announce(i18n_.format("announce_smart_rewind", {{"amount", i18n_.countPhrase("count_seconds", rewind)}}),
+                 "announce_resume_position");
     }
 }
 

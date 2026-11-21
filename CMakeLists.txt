@@ -102,6 +102,7 @@ set(UMP_SOURCES
     src/core/converter.cpp
     src/core/media_editor.cpp
     src/core/time_input.cpp
+    src/core/media_probe.cpp
     src/core/audio_dsp.cpp
     src/core/audio_devices.cpp
     src/core/audio_recorder.cpp
@@ -128,6 +129,7 @@ set(UMP_SOURCES
     src/gui/recorder_dialog.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
+    src/gui/button_icons.cpp
     src/accessibility/announcer.cpp
 )
 
@@ -218,7 +220,7 @@ add_executable(editor_core_test EXCLUDE_FROM_ALL
     src/app/paths.cpp src/app/logging.cpp src/app/i18n.cpp
     src/core/media_analysis.cpp src/core/subtitles.cpp src/core/audio_dsp.cpp src/core/media_formats.cpp
     src/core/arabic_text.cpp src/core/media_editor.cpp src/core/time_input.cpp src/core/chapters.cpp
-    src/core/converter.cpp
+    src/core/converter.cpp src/core/media_probe.cpp src/core/formats.cpp
 )
 target_include_directories(editor_core_test PRIVATE src ${FFMPEG_INCLUDE_DIRS})
 target_link_directories(editor_core_test PRIVATE ${FFMPEG_LIBRARY_DIRS})

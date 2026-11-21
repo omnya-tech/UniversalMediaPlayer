@@ -13,6 +13,7 @@
 #include <functional>
 #include <vector>
 
+#include "gui/button_icons.h"
 #include "app/paths.h"
 #include "app/settings.h"
 #include "core/formats.h"
@@ -187,6 +188,7 @@ BookmarksDialog::BookmarksDialog(wxWindow* parent, ump::Settings& settings,
     renameButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_btn_rename")));
     deleteButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("bookmarks_btn_delete")));
     auto* closeButton = new wxButton(panel, wxID_CANCEL, wxU8(i18n_.t("btn_close")));
+    button_icons::decorate({{goButton_, "play"}, {renameButton_, "list"}, {deleteButton_, "delete"}, {closeButton, "clear"}});
     for (wxButton* button : {goButton_, renameButton_, deleteButton_, closeButton}) {
         row->Add(button, 0, wxRIGHT, 6);
     }
@@ -346,8 +348,16 @@ PlaylistDialog::PlaylistDialog(wxWindow* parent, PlaylistHost& host)
         {"pl_btn_open", [this] { onOpenPlaylist(); }},
         {"pl_btn_save", [this] { onSave(); }},
     };
+    static const std::map<std::string, const char*> icons = {
+        {"pl_btn_play", "play"},  {"pl_btn_remove", "delete"},   {"pl_btn_up", "up"},
+        {"pl_btn_down", "down"},  {"pl_btn_add_files", "add"},   {"pl_btn_add_folder", "folder"},
+        {"pl_btn_add_url", "link"}, {"pl_btn_clear", "clear"},   {"pl_btn_open", "open"},
+        {"pl_btn_save", "save"}};
     for (const auto& [key, handler] : actions) {
         auto* button = new wxButton(panel, wxID_ANY, wxU8(i18n_.t(key)));
+        if (const auto found = icons.find(key); found != icons.end()) {
+            button_icons::setIcon(button, found->second);
+        }
         button->Bind(wxEVT_BUTTON, [handler](wxCommandEvent&) { handler(); });
         grid->Add(button, 0, wxEXPAND);
         buttons_[key] = button;

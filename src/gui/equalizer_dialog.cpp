@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "gui/button_icons.h"
 #include "core/equalizer.h"
 
 namespace {
@@ -63,6 +64,7 @@ EqualizerDialog::EqualizerDialog(wxWindow* parent, const ump::I18n& i18n, const 
 
     auto* buttons = new wxBoxSizer(wxHORIZONTAL);
     auto* resetButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("eq_btn_reset")));
+    button_icons::setIcon(resetButton, "refresh");
     auto* okButton = new wxButton(panel, wxID_OK, wxU8(i18n_.t("btn_ok_activate")));
     okButton->SetDefault();
     auto* cancelButton = new wxButton(panel, wxID_CANCEL, wxU8(i18n_.t("btn_cancel")));

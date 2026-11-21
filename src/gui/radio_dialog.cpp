@@ -7,6 +7,7 @@
 #include <thread>
 #include <tuple>
 
+#include "gui/button_icons.h"
 #include "app/settings.h"
 #include "core/arabic_text.h"
 #include "core/radio_categories.h"
@@ -46,9 +47,12 @@ void inBackground(const std::shared_ptr<bool>& alive, std::function<Result()> wo
     }).detach();
 }
 
-void setLabelIfChanged(wxButton* button, const std::string& text) {
+void setLabelIfChanged(wxButton* button, const std::string& text, const char* icon = nullptr) {
     if (button->GetLabel() != wxU8(text)) {
         button->SetLabel(wxU8(text));
+        if (icon) {
+            button_icons::setIcon(button, icon);
+        }
         button->GetParent()->Layout();
     }
 }
@@ -154,7 +158,12 @@ RadioDialog::RadioDialog(wxWindow* parent, RadioHost& host)
     for (wxButton* button : {searchButton_, stopCurrentButton_, trackerButton_}) {
         row->Add(button, 0, wxRIGHT, 6);
     }
-    row->Add(new wxButton(panel, wxID_CANCEL, t("btn_close")), 0);
+    auto* closeButton = new wxButton(panel, wxID_CANCEL, t("btn_close"));
+    button_icons::decorate({{playButton_, "play"}, {addFavoriteButton_, "favorite"}, {removeStationButton_, "delete"},
+                            {backgroundButton_, "clock"}, {copyLinkButton_, "link"}, {playFavoriteButton_, "play"},
+                            {removeFavoriteButton_, "remove"}, {searchButton_, "search"}, {stopCurrentButton_, "stop"},
+                            {closeButton, "clear"}});
+    row->Add(closeButton, 0);
     sizer->Add(row, 0, wxALIGN_RIGHT | wxALL, 10);
 
     panel->SetSizer(sizer);
@@ -508,12 +517,12 @@ void RadioDialog::refreshPlayButtons() {
     // «تشغيل» يصير «إيقاف» حين تكون المحطة المحددة هي المسموعة
     stopCurrentButton_->Enable(!host_.radioLiveUrl().empty());
     const auto* station = selectedStation();
-    setLabelIfChanged(playButton_, i18n_.t(station && host_.radioIsPlaying(station->url) ? "radio_btn_stop"
-                                                                                          : "radio_btn_play"));
+    const bool playing = station && host_.radioIsPlaying(station->url);
+    setLabelIfChanged(playButton_, i18n_.t(playing ? "radio_btn_stop" : "radio_btn_play"), playing ? "stop" : "play");
     const auto* favorite = selectedFavorite();
-    setLabelIfChanged(playFavoriteButton_, i18n_.t(favorite && host_.radioIsPlaying(favorite->url)
-                                                       ? "radio_btn_stop"
-                                                       : "radio_btn_play_favorite"));
+    const bool favoritePlaying = favorite && host_.radioIsPlaying(favorite->url);
+    setLabelIfChanged(playFavoriteButton_, i18n_.t(favoritePlaying ? "radio_btn_stop" : "radio_btn_play_favorite"),
+                      favoritePlaying ? "stop" : "play");
 }
 
 void RadioDialog::play(const ump::RadioStation* station, const std::vector<ump::RadioStation>& ring) {
@@ -690,7 +699,10 @@ RadioSearchDialog::RadioSearchDialog(wxWindow* parent, RadioHost& host, const st
     auto* hint = new wxStaticText(panel, wxID_ANY, t("radio_search_hint"));
     hint->Wrap(620);
     sizer->Add(hint, 0, wxALL, 10);
-    sizer->Add(new wxButton(panel, wxID_CANCEL, t("btn_close")), 0, wxALIGN_RIGHT | wxALL, 10);
+    auto* closeButton = new wxButton(panel, wxID_CANCEL, t("btn_close"));
+    button_icons::decorate({{searchButton_, "search"}, {playButton_, "play"}, {addButton_, "add"},
+                            {favoriteButton_, "favorite"}, {copyButton_, "link"}, {closeButton, "clear"}});
+    sizer->Add(closeButton, 0, wxALIGN_RIGHT | wxALL, 10);
 
     panel->SetSizer(sizer);
     auto* outer = new wxBoxSizer(wxVERTICAL);
@@ -858,8 +870,8 @@ void RadioSearchDialog::playOrStop(const ump::RadioStation* station) {
 
 void RadioSearchDialog::refreshPlayButton() {
     const auto* station = selected();
-    setLabelIfChanged(playButton_,
-                      i18n_.t(station && host_.radioIsPlaying(station->url) ? "radio_btn_stop" : "radio_btn_play"));
+    const bool playing = station && host_.radioIsPlaying(station->url);
+    setLabelIfChanged(playButton_, i18n_.t(playing ? "radio_btn_stop" : "radio_btn_play"), playing ? "stop" : "play");
 }
 
 bool RadioSearchDialog::addToLibrary(const ump::RadioStation& station) {

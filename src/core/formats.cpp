@@ -1,5 +1,7 @@
 #include "core/formats.h"
 
+#include "core/media_probe.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -202,9 +204,8 @@ bool isMediaFile(const std::string& path) {
     if (!std::filesystem::is_regular_file(fsPath, error)) {
         return false;
     }
-    // هنا للتصفية فقط (المجلدات والقوائم). الملف المطلوب صراحة بامتداد غير
-    // معروف لا يمر من هنا: Playlist::loadFolderOf يشغّله وحده ويترك VLC يفكّه.
-    return isSupportedExtension(extensionOf(path));
+    // بامتداده المعروف، أو بمحتواه لو امتداده مجهول (core/media_probe.py)
+    return media_probe::isMediaFile(path);
 }
 
 std::string streamDisplayName(const std::string& url) {
