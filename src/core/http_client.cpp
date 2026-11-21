@@ -11,7 +11,7 @@
 #include "core/arabic_text.h"
 
 #ifndef UMP_VERSION
-#define UMP_VERSION "0.1.0"
+#define UMP_VERSION "1.6.0"
 #endif
 
 namespace ump::http {

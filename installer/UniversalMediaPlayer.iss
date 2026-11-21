@@ -10,7 +10,7 @@
 ; قائمة الصيغ (extensions.iss)، ويمرر رقم الإصدار.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.6.0"
 #endif
 
 #define MyAppName "Universal Media Player"

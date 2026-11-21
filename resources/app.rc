@@ -2,8 +2,8 @@
 IDI_APP_ICON ICON "omnya_icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 1,6,0,0
+ PRODUCTVERSION 1,6,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Omnya Technology"
             VALUE "FileDescription", "Universal Media Player"
-            VALUE "FileVersion", "0.1.0"
+            VALUE "FileVersion", "1.6.0"
             VALUE "InternalName", "UniversalMediaPlayer"
             VALUE "LegalCopyright", "GPL v3"
             VALUE "OriginalFilename", "UniversalMediaPlayer.exe"
             VALUE "ProductName", "Universal Media Player"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", "1.6.0"
         END
     END
     BLOCK "VarFileInfo"
