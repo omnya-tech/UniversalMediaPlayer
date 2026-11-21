@@ -177,7 +177,7 @@ std::string buildReport(const std::string& appVersion, const Settings& settings,
     lines.push_back("[آخر " + std::to_string(kTail) + " سطر من السجل]");
     std::ifstream log(logPath, std::ios::binary);
     if (!log) {
-        lines.push_back("  مفيش ملف سجل");
+        lines.push_back("  لا يوجد ملف سجل");
     } else {
         std::deque<std::string> tail;
         std::string line;
@@ -191,7 +191,7 @@ std::string buildReport(const std::string& appVersion, const Settings& settings,
             }
         }
         if (tail.empty()) {
-            lines.push_back("  السجل فاضي");
+            lines.push_back("  السجل فارغ");
         }
         for (const auto& entry : tail) {
             lines.push_back("  " + entry);
