@@ -1,30 +1,21 @@
 ﻿; مثبّت مشغل الوسائط الشامل (نسخة C++) بـ Inno Setup 6، منقول من
 ; omnya_player_installer.iss في النسخة البايثون.
 ;
-; لا تبنيه من هنا مباشرة: build_installer.bat يبني البرنامج إن لزم، ويولّد
-; قائمة الصيغ (extensions.iss)، ويمرر المعمارية والإصدار:
-;     build_installer.bat           النسختان
-;     build_installer.bat x64       64 بت فقط
-;     build_installer.bat x86       32 بت فقط (ويندوز 7 فما بعده)
+; مثبّت واحد فيه النسختان: على ويندوز 64 بت يُثبّت برنامج 64 بت ومجلد
+; vlc-x64، وعلى ويندوز 32 بت (ومنه ويندوز 7) برنامج 32 بت ومجلد vlc-x86.
+; والبرنامج يُثبّت باسم واحد (UniversalMediaPlayer.exe)، فتشير إليه
+; الاختصارات وقوائم الزر الأيمن في الحالتين.
 ;
-; كل مثبّت فيه برنامج معماريته ومجلد VLC الخاص بها فقط.
+; لا تبنيه من هنا مباشرة: build_installer.bat يبني البرنامجين إن لزم، ويولّد
+; قائمة الصيغ (extensions.iss)، ويمرر رقم الإصدار.
 
-#ifndef Arch
-  #define Arch "x64"
-#endif
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
 
 #define MyAppName "Universal Media Player"
 #define MyAppPublisher "Omnya Technology"
-#if Arch == "x64"
-  #define MyAppExeName "UniversalMediaPlayer-x64.exe"
-  #define NvdaDll "nvdaControllerClient64.dll"
-#else
-  #define MyAppExeName "UniversalMediaPlayer-win7-x86.exe"
-  #define NvdaDll "nvdaControllerClient32.dll"
-#endif
+#define MyAppExeName "UniversalMediaPlayer.exe"
 #define BinDir "..\bin"
 
 [Setup]
@@ -34,10 +25,9 @@ AppName={#MyAppName}
 AppVersion={#AppVersion}
 AppVerName={#MyAppName} {#AppVersion}
 AppPublisher={#MyAppPublisher}
-#if Arch == "x64"
-ArchitecturesAllowed=x64compatible
+; يعمل على 32 و64 بت، وعلى 64 بت يُثبّت في وضع 64 بت (Program Files)
+ArchitecturesAllowed=x86compatible x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-#endif
 DefaultDirName={autopf}\Universal Media Player C++
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -45,7 +35,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=..\resources\omnya_icon.ico
 LicenseFile=..\LICENSE
 OutputDir=..\installer_output
-OutputBaseFilename=Universal_Media_Player_Cpp_Setup_{#AppVersion}_{#Arch}
+OutputBaseFilename=Universal_Media_Player_Cpp_Setup_{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=classic
@@ -81,10 +71,14 @@ english.WarmingUp=Preparing the playback engine for first use...
 english.DeleteUserData=Do you also want to delete your settings?%n%nThis includes bookmarks, resume positions, the saved speed of each file, and the log.%n%nThe Python version uses the same settings if it is installed.%n%nChoose "No" if you will install the program again, so you find everything as you left it.
 
 [Files]
-Source: "{#BinDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#BinDir}\{#NvdaDll}"; DestDir: "{app}"; Flags: ignoreversion
+; نسخة معمارية الجهاز وحدها، باسم واحد في الحالتين
+Source: "{#BinDir}\UniversalMediaPlayer-x64.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Check: Is64BitInstallMode; Flags: ignoreversion
+Source: "{#BinDir}\UniversalMediaPlayer-win7-x86.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Check: not Is64BitInstallMode; Flags: ignoreversion
+Source: "{#BinDir}\nvdaControllerClient64.dll"; DestDir: "{app}"; Check: Is64BitInstallMode; Flags: ignoreversion
+Source: "{#BinDir}\nvdaControllerClient32.dll"; DestDir: "{app}"; Check: not Is64BitInstallMode; Flags: ignoreversion
 ; محرك التشغيل: البرنامج يبحث عن مجلد معماريته بجانبه
-Source: "{#BinDir}\vlc-{#Arch}\*"; DestDir: "{app}\vlc-{#Arch}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BinDir}\vlc-x64\*"; DestDir: "{app}\vlc-x64"; Check: Is64BitInstallMode; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BinDir}\vlc-x86\*"; DestDir: "{app}\vlc-x86"; Check: not Is64BitInstallMode; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#BinDir}\resources\*"; DestDir: "{app}\resources"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion

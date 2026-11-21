@@ -1,9 +1,8 @@
 ﻿# بناء ملف التثبيت لمشغل الوسائط الشامل (نسخة C++) بـ Inno Setup 6.
+# مثبّت واحد فيه النسختان، ويختار نسخة الجهاز وقت التثبيت.
 # الاستعمال من build_installer.bat:
-#   build_installer.bat            مثبّتان: 64 بت و32 بت
-#   build_installer.bat x64        64 بت فقط
-#   build_installer.bat x86        32 بت فقط (ويندوز 7 فما بعده)
-#   build_installer.bat rebuild    يبني البرنامج من جديد أولًا
+#   build_installer.bat            يبني المثبّت (والبرنامجين أولًا إن لم يكونا مبنيين)
+#   build_installer.bat rebuild    يبني البرنامجين من جديد أولًا
 # الناتج في installer_output.
 
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Options)
@@ -16,21 +15,17 @@ $installerDir = Join-Path $root "installer"
 function Say($text) { Write-Host $text }
 function Fail($text) { Write-Host "خطأ / Error: $text" -ForegroundColor Red; exit 1 }
 
-$archs = @()
 $rebuild = $false
 foreach ($option in $Options) {
     switch ($option.ToLowerInvariant()) {
-        "x64" { $archs += "x64" }
-        "x86" { $archs += "x86" }
         "rebuild" { $rebuild = $true }
         { $_ -in "help", "-h", "/?" } {
-            Say "build_installer.bat [x64] [x86] [rebuild]"
+            Say "build_installer.bat [rebuild]"
             exit 0
         }
         default { Fail "خيار غير معروف '$option' / Unknown option." }
     }
 }
-if (-not $archs) { $archs = @("x64", "x86") }
 
 # Inno Setup 6: من PATH، وإلا مكان تثبيته المعتاد
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -71,8 +66,8 @@ $list = ($extensions -join "|") + "|"
 [IO.File]::WriteAllLines((Join-Path $installerDir "extension_list.iss"), @(
     "function GetExtensionList(): String;", "begin", "  Result := '$list';", "end;"), $utf8Bom)
 
-$built = @()
-foreach ($arch in $archs) {
+# البرنامجان كلاهما: المثبّت يختار نسخة الجهاز وقت التثبيت
+foreach ($arch in @("x64", "x86")) {
     $bits = if ($arch -eq "x64") { "64" } else { "32" }
     $exe = if ($arch -eq "x64") { "UniversalMediaPlayer-x64.exe" } else { "UniversalMediaPlayer-win7-x86.exe" }
     if ($rebuild -or -not (Test-Path (Join-Path $bin $exe))) {
@@ -80,18 +75,16 @@ foreach ($arch in $archs) {
         & (Join-Path $root "build.bat") $arch
         if ($LASTEXITCODE -ne 0) { Fail "فشل بناء البرنامج $bits بت / Program build failed." }
     }
-    foreach ($needed in @($exe, "vlc-$arch\libvlc.dll", "vlc-$arch\plugins")) {
+    foreach ($needed in @($exe, "vlc-$arch\libvlc.dll", "vlc-$arch\plugins", "nvdaControllerClient$bits.dll")) {
         if (-not (Test-Path (Join-Path $bin $needed))) { Fail "ناقص في bin: $needed" }
     }
-    Say "بناء مثبّت $bits بت / Compiling the $arch installer"
-    & $iscc "/Q" "/DArch=$arch" "/DAppVersion=$version" (Join-Path $installerDir "UniversalMediaPlayer.iss")
-    if ($LASTEXITCODE -ne 0) { Fail "فشل بناء مثبّت $bits بت / Installer build failed." }
-    $built += Join-Path $root "installer_output\Universal_Media_Player_Cpp_Setup_${version}_$arch.exe"
 }
 
+Say "بناء المثبّت / Compiling the installer"
+& $iscc "/Q" "/DAppVersion=$version" (Join-Path $installerDir "UniversalMediaPlayer.iss")
+if ($LASTEXITCODE -ne 0) { Fail "فشل بناء المثبّت / Installer build failed." }
+$file = Join-Path $root "installer_output\Universal_Media_Player_Cpp_Setup_$version.exe"
+$size = [math]::Round((Get-Item $file).Length / 1MB, 1)
 Say ""
 Say "تم / Done:"
-foreach ($file in $built) {
-    $size = [math]::Round((Get-Item $file).Length / 1MB, 1)
-    Say "  $file  ($size MB)"
-}
+Say "  $file  ($size MB)"
