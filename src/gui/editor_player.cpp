@@ -54,10 +54,11 @@ ump::Engine& EditorPlayer::engine() {
                 }
             });
         });
-        engine_->setErrorHandler([this, alive](const std::string& message) {
-            wxTheApp->CallAfter([this, alive, message] {
+        // رسالة المحرك عربية دائمًا وللسجل: المستخدم يسمع نص الواجهة بلغته
+        engine_->setErrorHandler([this, alive](const std::string&) {
+            wxTheApp->CallAfter([this, alive] {
                 if (auto flag = alive.lock(); flag && *flag) {
-                    say(message);
+                    say(i18n_.t("status_error_open"));
                 }
             });
         });
