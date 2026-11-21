@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ std::string formatTime(double seconds);
 std::vector<std::string> listMediaInFolder(const std::filesystem::path& folder);
 
 // محتوى m3u/m3u8/pls (المسارات النسبية تُحل من مجلد الملف نفسه).
-std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file);
+// titles (اختياري): اسم كل عنصر له اسم في الملف (#EXTINF وTitleN)، بمساره.
+std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file,
+                                           std::map<std::string, std::string>* titles = nullptr);
 
 }  // namespace ump::formats

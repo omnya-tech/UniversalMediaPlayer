@@ -36,6 +36,7 @@
 #include "gui/recorder_dialog.h"
 #include "app/ipc.h"
 #include "gui/media_editor_dialog.h"
+#include "core/update_check.h"
 
 wxDECLARE_EVENT(EVT_UMP_ENGINE_STATE, wxThreadEvent);
 wxDECLARE_EVENT(EVT_UMP_ENGINE_ERROR, wxThreadEvent);
@@ -58,6 +59,8 @@ public:
     // تُستدعى من خيط خادم الاتصال: تنقل الطلب إلى خيط الواجهة.
     // رسالة من نسخة أخرى (من خيط الخادم)، وتنفيذها (main.py: _ipc_server).
     void postIpcMessage(ump::ipc::Message message);
+    // التحقق من التحديثات بعد ثوانٍ من الفتح (UpdatesMixin.schedule_update_check)
+    void scheduleUpdateCheck();
     void handleIpcMessage(const ump::ipc::Message& message, bool fromOtherInstance);
 
     // بعد إنشاء النافذة، تُستدعى من التطبيق لتشغيل آخر ملف إن كان
@@ -383,6 +386,12 @@ private:
     void quickRecord();
     // محرر الوسائط واختصاراته الشبحية (gui/tools_mixin.py وgui/editor_hotkeys.py).
     void showMediaEditor();
+    void checkForUpdatesNow();
+    void checkForUpdates(bool manual);
+    void applyUpdateResult(bool manual, const std::optional<ump::update_check::Release>& release,
+                           const std::string& error);
+    void downloadUpdate(const ump::update_check::Release& release);
+    void updateDownloadDone(const std::string& version, const std::filesystem::path& path, bool failed, bool verify);
     // نافذة الخيارات (ToolsMixin._on_options)؛ tab: التبويب الذي تُفتح عليه.
     void showOptions(int tab = -1);
     MediaEditorFrame* ensureMediaEditor();
@@ -513,6 +522,8 @@ private:
     wxWeakRef<RecorderFrame> recorder_;
     wxWeakRef<MediaEditorFrame> mediaEditor_;
     bool fileInfoPending_ = false;
+    bool updateDownloading_ = false;
+    std::shared_ptr<std::atomic<bool>> updateCancel_ = std::make_shared<std::atomic<bool>>(false);
     int fileInfoTicks_ = 0;
     int indicatorTicks_ = 0;
     std::optional<double> hoverTarget_;

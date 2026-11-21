@@ -24,6 +24,8 @@ public:
     void abort();
     bool aborted() const;
     const std::string& contentType() const;
+    // الرابط بعد أي إحالة (WinHTTP يتبعها)، أو الأصلي.
+    const std::string& finalUrl() const;
 
 private:
     struct Impl;

@@ -306,7 +306,8 @@ std::vector<std::string> listMediaInFolder(const std::filesystem::path& folder) 
     return files;
 }
 
-std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file) {
+std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file,
+                                           std::map<std::string, std::string>* titles) {
     std::vector<std::string> entries;
     std::ifstream stream(file, std::ios::binary);
     if (!stream.is_open()) {
@@ -319,6 +320,9 @@ std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file) {
     const bool forceUtf8 = extension == ".m3u8";
     std::string line;
     bool firstLine = true;
+    std::string pendingTitle;                       // m3u: #EXTINF قبل سطر العنصر
+    std::map<std::string, std::string> plsTitles;   // pls: رقم العنصر → TitleN
+    std::vector<std::pair<std::string, std::string>> plsEntries;  // (المسار، الرقم)
     while (std::getline(stream, line)) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
@@ -334,19 +338,31 @@ std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file) {
             line = toUtf8FromLegacy(line);
         }
         line = trim(line);
+        if (!isPls && lowerAscii(line.substr(0, 8)) == "#extinf:") {
+            // #EXTINF:المدة,العنوان: العنوان قد يكون فيه فواصل
+            const auto comma = line.find(',');
+            pendingTitle = comma == std::string::npos ? std::string() : trim(line.substr(comma + 1));
+            continue;
+        }
         if (line.empty() || line[0] == '#') {
             continue;
         }
         std::string value = line;
+        std::string number;
         if (isPls) {
             const auto equals = line.find('=');
             if (equals == std::string::npos) {
                 continue;
             }
             const std::string key = lowerAscii(trim(line.substr(0, equals)));
+            if (key.rfind("title", 0) == 0) {
+                plsTitles[key.substr(5)] = trim(line.substr(equals + 1));
+                continue;
+            }
             if (key.rfind("file", 0) != 0) {
                 continue;
             }
+            number = key.substr(4);
             value = trim(line.substr(equals + 1));
         }
         if (value.empty()) {
@@ -355,17 +371,35 @@ std::vector<std::string> parsePlaylistFile(const std::filesystem::path& file) {
         if (lowerAscii(value.substr(0, 7)) == "file://") {
             value = fileUriToPath(value);
         }
+        std::string resolved;
         if (isStreamUrl(value)) {
-            entries.push_back(value);
-            continue;
+            resolved = value;
+        } else {
+            std::filesystem::path candidate = paths::pathFromUtf8(value);
+            if (candidate.is_relative()) {
+                candidate = base / candidate;
+            }
+            std::error_code error;
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                resolved = paths::pathToUtf8(candidate.lexically_normal());
+            }
         }
-        std::filesystem::path candidate = paths::pathFromUtf8(value);
-        if (candidate.is_relative()) {
-            candidate = base / candidate;
+        if (!resolved.empty()) {
+            entries.push_back(resolved);
+            if (isPls) {
+                plsEntries.emplace_back(resolved, number);
+            } else if (titles && !pendingTitle.empty()) {
+                (*titles)[resolved] = pendingTitle;
+            }
         }
-        std::error_code error;
-        if (std::filesystem::is_regular_file(candidate, error)) {
-            entries.push_back(paths::pathToUtf8(candidate.lexically_normal()));
+        pendingTitle.clear();
+    }
+    if (titles) {
+        for (const auto& [path, number] : plsEntries) {
+            const auto found = plsTitles.find(number);
+            if (found != plsTitles.end() && !found->second.empty()) {
+                (*titles)[path] = found->second;
+            }
         }
     }
     return entries;

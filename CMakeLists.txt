@@ -103,6 +103,7 @@ set(UMP_SOURCES
     src/core/media_editor.cpp
     src/core/time_input.cpp
     src/core/media_probe.cpp
+    src/core/update_check.cpp
     src/core/audio_dsp.cpp
     src/core/audio_devices.cpp
     src/core/audio_recorder.cpp
@@ -125,6 +126,7 @@ set(UMP_SOURCES
     src/gui/editor_player.cpp
     src/gui/media_editor_dialog.cpp
     src/gui/main_window_editor.cpp
+    src/gui/main_window_updates.cpp
     src/gui/options_dialog.cpp
     src/gui/recorder_dialog.cpp
     src/gui/theme.cpp

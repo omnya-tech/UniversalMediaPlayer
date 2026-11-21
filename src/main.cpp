@@ -258,6 +258,10 @@ bool UmpApp::OnInit() {
 
     // الأمر في هذه النسخة كما يُنفَّذ لو وصل من نسخة أخرى؛ والفتح بلا ملف
     // يكمل آخر ما سُمع
+    // التحقق من التحديثات بعد ثوانٍ، إلا لو فُتح لموعد تسجيل
+    if (message.command != "SCHEDULED") {
+        window_->scheduleUpdateCheck();
+    }
     if (message.command == "OPEN" && message.paths.empty()) {
         window_->resumeLastMediaIfEnabled();
     } else if (message.command == "SCHEDULED") {

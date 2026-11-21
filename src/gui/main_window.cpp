@@ -942,7 +942,7 @@ void MainWindow::buildMenu() {
     addItem(helpMenu, t("menu_user_guide"), "user_guide", [this] { showUserGuide(); });
     addItem(helpMenu, t("menu_export_shortcuts_doc"), "export_shortcuts", [this] { exportShortcutsDoc(); });
     helpMenu->AppendSeparator();
-    addPending(helpMenu, t("menu_check_updates"), nullptr);
+    addItem(helpMenu, t("menu_check_updates"), nullptr, [this] { checkForUpdatesNow(); });
     addItem(helpMenu, t("menu_about"), nullptr, [this] { showAbout(); });
     menuBar->Append(helpMenu, wxU8(t("menu_help")));
 
@@ -1201,6 +1201,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
     }
     closing_ = true;
     *alive_ = false;  // فحص الراديو في الخلفية يتوقف
+    *updateCancel_ = true;  // تنزيل تحديث جارٍ يتوقف ويُحذف ما نزل منه
     unregisterEditorHotkeys(false);
     if (mediaEditor_) {
         mediaEditor_->destroyForExit();
@@ -1811,10 +1812,15 @@ bool MainWindow::loadPlaylistFile(const std::string& path, bool play) {
             return false;
         }
     }
-    const auto items = ump::formats::parsePlaylistFile(fsPath);
+    std::map<std::string, std::string> titles;
+    const auto items = ump::formats::parsePlaylistFile(fsPath, &titles);
     if (items.empty() || !playlist_.setEntries(items) || playlist_.empty()) {
         showOpenError(i18n_.t("pl_error_no_playable"));
         return false;
+    }
+    // أسماء العناصر من الملف (المحطات بأسمائها لا بروابطها)
+    for (const auto& [entry, title] : titles) {
+        entryTitles_[entry] = title;
     }
     settings_.setText("playlist_last_folder", ump::paths::pathToUtf8(fsPath.parent_path()));
     settings_.addRecentFile(path);
@@ -2757,6 +2763,8 @@ void MainWindow::showHistory() {
 
 void MainWindow::openHistoryEntry(const ump::HistoryEntry& entry) {
     if (ump::formats::isStreamUrl(entry.path)) {
+        // اسم المحطة كما حُفظ في السجل، لا جزء من رابطها (_open_history_entry)
+        entryTitles_[entry.path] = entry.title.empty() ? entry.path : entry.title;
         openStream(entry.path);
     } else {
         openPath(entry.path);

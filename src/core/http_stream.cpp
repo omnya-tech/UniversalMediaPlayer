@@ -58,6 +58,7 @@ struct Stream::Impl {
     std::string contentType;
     std::atomic<bool> aborted{false};
     std::mutex mutex;
+    std::string finalUrl;
 
     void openWinHttp(const std::string& url, int timeoutSeconds);
     void openSocket(const std::string& url, int timeoutSeconds);
@@ -123,6 +124,16 @@ void Stream::Impl::openWinHttp(const std::string& url, int timeoutSeconds) {
                         &status, &size, WINHTTP_NO_HEADER_INDEX);
     if (status < 200 || status >= 300) {
         throw Error("HTTP " + std::to_string(status));
+    }
+    finalUrl = url;
+    DWORD urlSize = 0;
+    WinHttpQueryOption(request, WINHTTP_OPTION_URL, nullptr, &urlSize);
+    if (urlSize > 0) {
+        std::wstring buffer(urlSize / sizeof(wchar_t) + 1, L' ');
+        if (WinHttpQueryOption(request, WINHTTP_OPTION_URL, buffer.data(), &urlSize)) {
+            buffer.resize(urlSize / sizeof(wchar_t));
+            finalUrl = arabic::narrow(buffer);
+        }
     }
     wchar_t type[256] = {};
     DWORD typeSize = sizeof(type);
@@ -278,5 +289,7 @@ void Stream::abort() {
 bool Stream::aborted() const { return impl_->aborted; }
 
 const std::string& Stream::contentType() const { return impl_->contentType; }
+
+const std::string& Stream::finalUrl() const { return impl_->finalUrl; }
 
 }  // namespace ump::http
