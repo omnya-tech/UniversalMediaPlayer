@@ -22,3 +22,8 @@ desktop.ini
 
 # Build output from build.bat (exes + VLC)
 bin/
+
+# Installer (build_installer.bat)
+installer_output/
+installer/extensions.iss
+installer/extension_list.iss
