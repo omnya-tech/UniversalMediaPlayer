@@ -121,7 +121,7 @@ bool init(const std::filesystem::path& file) {
     if (!g_ready) {
         return false;
     }
-    g_stream << "\n=== Universal Media Player C++ ===\n";
+    g_stream << "\n=== Universal Media Player ===\n";
     g_stream.flush();
     installHandlersOnce();
     return true;

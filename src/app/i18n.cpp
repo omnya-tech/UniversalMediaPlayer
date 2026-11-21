@@ -46,8 +46,6 @@ constexpr Entry kStrings[] = {
     {"open_failed", "تعذّر فتح الملف", "Could not open the file"},
     {"unsupported", "صيغة غير مدعومة", "Unsupported format"},
     {"about", "عن البرنامج", "About"},
-    {"about_text", "مشغل الوسائط الشامل — نسخة C++ قيد البناء\nOmnya Technology\nGPL v3",
-     "Universal Media Player — C++ build in progress\nOmnya Technology\nGPL v3"},
     {"help", "مساعدة", "Help"},
     {"user_guide", "دليل الاستخدام", "User guide"},
     {"language", "اللغة", "Language"},
@@ -146,8 +144,8 @@ constexpr Entry kStrings[] = {
     // نصوص خاصة بنسخة C++ (panel_video ناقص من نصوص النسخة البايثون نفسها)
     {"panel_video", "الفيديو", "Video"},
     {"title_error", "خطأ", "Error"},
-    {"cpp_not_ported", "«{feature}»: الميزة دي لسه ما اتنقلتش لنسخة C++.",
-     "\"{feature}\" has not been ported to the C++ version yet."},
+    {"cpp_not_ported", "«{feature}»: غير متاحة في هذا الإصدار.",
+     "\"{feature}\" is not available in this version."},
 };
 
 // نصوص النسخة البايثون نفسها (يولّدها tools/gen_strings.py): الواجهتان

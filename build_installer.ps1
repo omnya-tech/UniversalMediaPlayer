@@ -1,4 +1,4 @@
-﻿# بناء ملف التثبيت لمشغل الوسائط الشامل (نسخة C++) بـ Inno Setup 6.
+﻿# بناء ملف التثبيت لمشغل الوسائط الشامل بـ Inno Setup 6.
 # مثبّت واحد فيه النسختان، ويختار نسخة الجهاز وقت التثبيت.
 # الاستعمال من build_installer.bat:
 #   build_installer.bat            يبني المثبّت (والبرنامجين أولًا إن لم يكونا مبنيين)
@@ -51,9 +51,9 @@ $extensions = @(".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".wma", ".oga",
 $lines = New-Object System.Collections.Generic.List[string]
 foreach ($ext in $extensions) {
     $lines.Add("; --- $ext ---")
-    $lines.Add("Root: HKCR; Subkey: `"$ext\OpenWithProgIds`"; ValueType: string; ValueName: `"UMPCpp.MediaFile`"; ValueData: `"`"; Flags: uninsdeletevalue")
-    $lines.Add("Root: HKLM; Subkey: `"Software\Universal Media Player C++\Capabilities\FileAssociations`"; ValueType: string; ValueName: `"$ext`"; ValueData: `"UMPCpp.MediaFile`"; Flags: uninsdeletevalue")
-    foreach ($verb in @(@("UMPCppPlay", "{cm:MenuPlay}", ""), @("UMPCppConvert", "{cm:MenuConvert}", "--convert "))) {
+    $lines.Add("Root: HKCR; Subkey: `"$ext\OpenWithProgIds`"; ValueType: string; ValueName: `"UMP.MediaFile`"; ValueData: `"`"; Flags: uninsdeletevalue")
+    $lines.Add("Root: HKLM; Subkey: `"Software\Universal Media Player\Capabilities\FileAssociations`"; ValueType: string; ValueName: `"$ext`"; ValueData: `"UMP.MediaFile`"; Flags: uninsdeletevalue")
+    foreach ($verb in @(@("UMPPlay", "{cm:MenuPlay}", ""), @("UMPConvert", "{cm:MenuConvert}", "--convert "))) {
         $key = "SystemFileAssociations\$ext\shell\$($verb[0])"
         $lines.Add("Root: HKCR; Subkey: `"$key`"; ValueType: string; ValueName: `"`"; ValueData: `"$($verb[1])`"; Flags: uninsdeletekey")
         $lines.Add("Root: HKCR; Subkey: `"$key`"; ValueType: string; ValueName: `"Icon`"; ValueData: `"`"`"{app}\{#MyAppExeName}`"`"`"")
@@ -83,7 +83,7 @@ foreach ($arch in @("x64", "x86")) {
 Say "بناء المثبّت / Compiling the installer"
 & $iscc "/Q" "/DAppVersion=$version" (Join-Path $installerDir "UniversalMediaPlayer.iss")
 if ($LASTEXITCODE -ne 0) { Fail "فشل بناء المثبّت / Installer build failed." }
-$file = Join-Path $root "installer_output\Universal_Media_Player_Cpp_Setup_$version.exe"
+$file = Join-Path $root "installer_output\Universal_Media_Player_Setup_$version.exe"
 $size = [math]::Round((Get-Item $file).Length / 1MB, 1)
 Say ""
 Say "تم / Done:"
