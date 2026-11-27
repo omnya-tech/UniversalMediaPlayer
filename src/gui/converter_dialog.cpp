@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <mmsystem.h>
+#include <wx/dirdlg.h>
 #include <wx/gauge.h>
 #include <wx/radiobox.h>
 #include <wx/scrolwin.h>
@@ -57,6 +58,8 @@ void showRow(wxSizer* row, bool show) {
     }
 }
 
+const std::vector<std::string> kSaveLocations = {"default", "source", "custom", "ask"};
+
 }  // namespace
 
 ConverterFrame::ConverterFrame(const ump::I18n& i18n, ump::Settings& settings, Announce announce,
@@ -79,6 +82,31 @@ ConverterFrame::ConverterFrame(const ump::I18n& i18n, ump::Settings& settings, A
 }
 
 ConverterFrame::~ConverterFrame() { *alive_ = false; }
+
+std::string ConverterFrame::saveLocation() const {
+    const int index = saveLocation_ ? saveLocation_->GetSelection() : 0;
+    return kSaveLocations[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(kSaveLocations.size()) - 1))];
+}
+
+void ConverterFrame::refreshSaveLocation() {
+    const std::string location = saveLocation();
+    saveBrowse_->Enable(location == "custom");
+    std::string shown;
+    if (location == "default") {
+        shown = ump::paths::pathToUtf8(outputFolder_);
+    } else if (location == "custom") {
+        shown = settings_.text("converter_save_folder", "");
+        if (shown.empty()) {
+            shown = i18n_.t("converter_output_folder_none");
+        }
+    } else if (location == "source") {
+        shown = i18n_.t("editor_save_source");
+    } else {
+        shown = i18n_.t("editor_save_ask");
+    }
+    outputLabel_->SetLabel(wxU8(shown));
+    outputLabel_->SetToolTip(wxU8(shown));
+}
 
 void ConverterFrame::say(const std::string& text) {
     if (announce_) {
@@ -210,13 +238,46 @@ void ConverterFrame::buildUi() {
     row(t("converter_frame_rate_value_label"), frameRate_, frameRateCustomRow_);
     sizer->Add(new wxStaticLine(panel), 0, wxEXPAND | wxALL, 10);
 
-    // المسار الطويل يُختصر من الوسط، ويظهر كاملًا في التلميح
-    const wxString folder = wxU8(ump::paths::pathToUtf8(outputFolder_));
-    outputLabel_ = new wxStaticText(panel, wxID_ANY, folder, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_MIDDLE);
-    outputLabel_->SetToolTip(folder);
+    // مكان الحفظ، وزر اختيار المجلد لـ «مجلد أختاره»
+    auto* saveRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* saveCaption = new wxStaticText(panel, wxID_ANY, t("editor_save_location_label"));
+    wxArrayString locations;
+    for (const auto& location : kSaveLocations) {
+        locations.Add(wxU8(i18n_.t(location == "default" ? std::string("converter_save_default") : "editor_save_" + location)));
+    }
+    saveLocation_ = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, locations);
+    saveLocation_->SetName(t("editor_save_location_label"));
+    const auto saved = std::find(kSaveLocations.begin(), kSaveLocations.end(),
+                                 settings_.text("converter_save_location", "default"));
+    saveLocation_->SetSelection(saved == kSaveLocations.end() ? 0 : static_cast<int>(saved - kSaveLocations.begin()));
+    saveBrowse_ = new wxButton(panel, wxID_ANY, t("editor_save_browse"));
+    saveRow->Add(saveCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    saveRow->Add(saveLocation_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    saveRow->Add(saveBrowse_, 0, wxALIGN_CENTER_VERTICAL);
+    sizer->Add(saveRow, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+    saveLocation_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.setText("converter_save_location", saveLocation());
+        settings_.save();
+        refreshSaveLocation();
+    });
+    saveBrowse_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        wxDirDialog dialog(this, wxU8(i18n_.t("editor_save_ask_title")), wxU8(settings_.text("converter_save_folder", "")),
+                           wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dialog.ShowModal() != wxID_OK) {
+            return;
+        }
+        const std::string folder = dialog.GetPath().utf8_string();
+        settings_.setText("converter_save_folder", folder);
+        settings_.save();
+        refreshSaveLocation();
+        say(i18n_.format("editor_save_folder_set", {{"folder", folder}}));
+    });
+    // المجلد المختار نصًا: المسار الطويل يُختصر من الوسط، ويظهر كاملًا في التلميح
+    outputLabel_ = new wxStaticText(panel, wxID_ANY, wxString(), wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_MIDDLE);
     outputLabel_->SetMinSize(wxSize(60, -1));
     outputLabel_->SetName(t("converter_output_folder_label"));
     sizer->Add(outputLabel_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
+    refreshSaveLocation();
     sizer->Add(new wxStaticLine(panel), 0, wxEXPAND | wxALL, 10);
     progressLabel_ = new wxStaticText(panel, wxID_ANY, t("converter_progress_idle"));
     progressLabel_->SetName(t("converter_progress_idle"));
@@ -569,9 +630,10 @@ void ConverterFrame::setControlsEnabled(bool enabled) {
     for (wxWindow* control : std::initializer_list<wxWindow*>{
              filesList_, mediaType_, formatChoice_, audioBitrateChoice_, sampleRateChoice_, channelsChoice_,
              qualityBitrate_, qualityCrf_, videoBitrate_, crf_, resolutionChoice_, width_, height_, frameRateChoice_,
-             frameRate_}) {
+             frameRate_, saveLocation_}) {
         control->Enable(enabled);
     }
+    saveBrowse_->Enable(enabled && saveLocation() == "custom");
     if (enabled) {
         refreshQualityModeAvailability();
     }
@@ -583,8 +645,32 @@ void ConverterFrame::startConversion() {
                      this);
         return;
     }
+    // مجلد الحفظ لكل ملف حسب «مكان الحفظ»
+    const std::string location = saveLocation();
+    std::filesystem::path folder = outputFolder_;
+    if (location == "custom") {
+        const auto chosen = ump::paths::pathFromUtf8(settings_.text("converter_save_folder", ""));
+        std::error_code missing;
+        if (chosen.empty() || !std::filesystem::is_directory(chosen, missing)) {
+            wxMessageBox(wxU8(i18n_.t("converter_error_no_output_folder")), wxU8(i18n_.t("converter_dialog_title")),
+                         wxICON_WARNING, this);
+            saveBrowse_->SetFocus();
+            return;
+        }
+        folder = chosen;
+    } else if (location == "ask") {
+        const auto first = ump::paths::pathFromUtf8(inputPaths_.front()).parent_path();
+        wxDirDialog dialog(this, wxU8(i18n_.t("editor_save_ask_title")), wxU8(ump::paths::pathToUtf8(first)),
+                           wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dialog.ShowModal() != wxID_OK) {
+            return;
+        }
+        folder = ump::paths::pathFromUtf8(dialog.GetPath().utf8_string());
+    }
     std::error_code error;
-    std::filesystem::create_directories(outputFolder_, error);
+    if (location != "source") {
+        std::filesystem::create_directories(folder, error);
+    }
     const bool video = videoMode();
     std::string extension = ump::arabic::foldCase(targetExtension());
     if (!extension.empty() && extension.front() != '.') {
@@ -624,8 +710,16 @@ void ConverterFrame::startConversion() {
     for (const auto& input : inputPaths_) {
         auto job = base;
         job.input = ump::paths::pathFromUtf8(input);
-        job.output = ump::converter::uniquePath(outputFolder_ / (job.input.stem().wstring() + ump::paths::pathFromUtf8(extension).wstring()));
+        const auto target = location == "source" ? job.input.parent_path() : folder;
+        job.output = ump::converter::uniquePath(target / (job.input.stem().wstring() + ump::paths::pathFromUtf8(extension).wstring()));
         jobs.push_back(job);
+    }
+    // رسالة النهاية تذكر المجلد لو كان واحدًا
+    savedFolder_ = ump::paths::pathToUtf8(jobs.front().output.parent_path());
+    for (const auto& job : jobs) {
+        if (job.output.parent_path() != jobs.front().output.parent_path()) {
+            savedFolder_.clear();
+        }
     }
     converting_ = true;
     lastAnnouncedPercent_ = -1;
@@ -685,13 +779,20 @@ void ConverterFrame::startConversion() {
                 summary = i18n_.format("converter_announce_batch_cancelled",
                                        {{"succeeded_files", i18n_.countPhrase("count_files", succeeded)}});
             } else {
-                summary = i18n_.format("converter_announce_batch_done",
-                                       {{"succeeded_files", i18n_.countPhrase("count_files", succeeded)},
-                                        {"failed_files", i18n_.countPhrase("count_files", failed)}});
+                // بلا فشل: «انتهى التحويل بنجاح ملفين.» لا «وفشل أي ملف»
+                summary = failed == 0
+                              ? i18n_.format("converter_announce_batch_done_all",
+                                             {{"succeeded_files", i18n_.countPhrase("count_files", succeeded)}})
+                              : i18n_.format("converter_announce_batch_done",
+                                             {{"succeeded_files", i18n_.countPhrase("count_files", succeeded)},
+                                              {"failed_files", i18n_.countPhrase("count_files", failed)}}) + ".";
                 if (settings_.flag("enable_completion_sound", true)) {
                     PlaySoundW(failed && !succeeded ? L"SystemExclamation" : L"SystemAsterisk", nullptr,
                                SND_ALIAS | SND_ASYNC);
                 }
+            }
+            if (!cancelled && succeeded > 0 && !savedFolder_.empty()) {
+                summary += " " + i18n_.format("editor_saved_in", {{"folder", savedFolder_}});
             }
             progressLabel_->SetLabel(wxU8(summary));
             say(summary);

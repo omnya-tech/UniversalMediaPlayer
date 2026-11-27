@@ -95,6 +95,12 @@ private:
     wxBoxSizer* frameRateCustomRow_ = nullptr;
     ValueChoice* frameRate_ = nullptr;
     wxStaticText* outputLabel_ = nullptr;
+    // مكان الحفظ: مجلد الملفات المحولة، أو بجانب الأصل، أو مجلد أختاره، أو السؤال
+    wxChoice* saveLocation_ = nullptr;
+    wxButton* saveBrowse_ = nullptr;
+    std::string saveLocation() const;
+    void refreshSaveLocation();
+    std::string savedFolder_;
     wxStaticText* progressLabel_ = nullptr;
     wxGauge* progressGauge_ = nullptr;
     wxButton* convertButton_ = nullptr;
