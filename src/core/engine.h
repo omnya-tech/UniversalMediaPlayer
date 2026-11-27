@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,22 @@ public:
     std::string audioDevice() const;
     // قيم نمط جاهز من libvlc بترتيبه (get_equalizer_preset_values).
     std::optional<Equalizer> presetValues(int index) const;
+
+    // صوت المشغّل يُسلَّم للبرنامج بدل مخرج VLC (الترقيق الحي في المحرر):
+    // عينات float متداخلة بـ kRate وkChannels. يُضبط قبل open.
+    struct AudioTap {
+        static constexpr int kRate = 48000;
+        static constexpr int kChannels = 2;
+        virtual ~AudioTap() = default;
+        virtual void play(const float* interleaved, unsigned frames) = 0;
+        virtual void pause(bool paused) = 0;
+        virtual void flush() = 0;
+        virtual void volume(float level, bool mute) = 0;
+    };
+    void setAudioTap(std::shared_ptr<AudioTap> tap);
+    // قنوات الملف التالي: يُطلب الصوت من VLC بها فلا يحوّلها هو (أحادي إلى
+    // ثنائي كان يسلّم أحيانًا قبل التحويل فيُقرأ بعد نهاية ما سلّمه)، ويحوّلها البرنامج
+    void setAudioTapChannels(int channels);
 
     void setStateHandler(StateHandler handler);
     void setErrorHandler(ErrorHandler handler);

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
 #include <mutex>
@@ -75,6 +76,42 @@ struct Engine::Impl {
     std::string audioDevice;                     // تحت apiMutex
     std::atomic<bool> fastSilence{false};
     std::atomic<bool> isStream{false};
+    std::shared_ptr<Engine::AudioTap> tap;  // يُضبط قبل open
+
+    std::atomic<int> tapChannels{AudioTap::kChannels};  // ما اتُّفق عليه مع VLC فعلًا
+
+    // VLC يسلّم عينات 16 بت (صيغة مفكك PCM نفسه، فلا تحويل عنده)، وتُحوَّل هنا
+    // إلى float بقناتين
+    static void tapPlay(void* data, const void* samples, unsigned count, int64_t) {
+        auto* self = static_cast<Impl*>(data);
+        auto& tap = self->tap;
+        if (!tap || !samples || !count) return;
+        const int channels = self->tapChannels.load();
+        const auto* input = static_cast<const int16_t*>(samples);
+        thread_local std::vector<float> stereo;
+        stereo.resize(static_cast<std::size_t>(count) * AudioTap::kChannels);
+        constexpr float scale = 1.0f / 32768.0f;
+        for (unsigned i = 0; i < count; ++i) {
+            const float left = input[i * static_cast<unsigned>(channels)] * scale;
+            const float right = channels > 1 ? input[i * static_cast<unsigned>(channels) + 1] * scale : left;
+            stereo[i * 2] = left;
+            stereo[i * 2 + 1] = right;
+        }
+        tap->play(stereo.data(), count);
+    }
+    static void tapPause(void* data, int64_t) {
+        if (auto& tap = static_cast<Impl*>(data)->tap) tap->pause(true);
+    }
+    static void tapResume(void* data, int64_t) {
+        if (auto& tap = static_cast<Impl*>(data)->tap) tap->pause(false);
+    }
+    static void tapFlush(void* data, int64_t) {
+        if (auto& tap = static_cast<Impl*>(data)->tap) tap->flush();
+    }
+    static void tapDrain(void*) {}
+    static void tapVolume(void* data, float level, bool mute) {
+        if (auto& tap = static_cast<Impl*>(data)->tap) tap->volume(level, mute);
+    }
 
     void applyEqualizerLocked();
 
@@ -369,7 +406,16 @@ bool Engine::open(const std::string& mrl, double startSeconds) {
     libvlc_audio_set_mute(impl_->player, impl_->muted.load() ? 1 : 0);
     impl_->fastSilence = false;
     impl_->applyEqualizerLocked();
-    if (!impl_->audioDevice.empty()) {
+    if (impl_->tap) {
+        // الصوت للبرنامج: VLC يفك الملف ويوقّته، والبرنامج يعالجه ويخرجه
+        libvlc_audio_set_callbacks(impl_->player, Impl::tapPlay, Impl::tapPause, Impl::tapResume, Impl::tapFlush,
+                                   Impl::tapDrain, impl_);
+        libvlc_audio_set_volume_callback(impl_->player, Impl::tapVolume);
+        libvlc_audio_set_format(impl_->player, "S16N", AudioTap::kRate,
+                                static_cast<unsigned>(impl_->tapChannels.load()));
+        impl_->tap->flush();
+        impl_->tap->pause(false);
+    } else if (!impl_->audioDevice.empty()) {
         libvlc_audio_output_device_set(impl_->player, nullptr, impl_->audioDevice.c_str());
     }
 
@@ -418,6 +464,14 @@ void Engine::stop() {
 
 void Engine::setAudioOnly(bool audioOnly) {
     if (impl_) impl_->audioOnly = audioOnly;
+}
+
+void Engine::setAudioTap(std::shared_ptr<AudioTap> tap) {
+    if (impl_) impl_->tap = std::move(tap);
+}
+
+void Engine::setAudioTapChannels(int channels) {
+    if (impl_) impl_->tapChannels = channels == 1 ? 1 : AudioTap::kChannels;
 }
 
 void Engine::close() {
@@ -761,6 +815,8 @@ void Engine::pause() {}
 void Engine::togglePause() {}
 void Engine::stop() {}
 void Engine::setAudioOnly(bool) {}
+void Engine::setAudioTap(std::shared_ptr<AudioTap>) {}
+void Engine::setAudioTapChannels(int) {}
 void Engine::close() {}
 bool Engine::isPlaying() const { return false; }
 bool Engine::isPaused() const { return false; }

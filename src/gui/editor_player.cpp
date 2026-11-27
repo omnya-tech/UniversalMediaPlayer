@@ -4,9 +4,12 @@
 #include <wx/filename.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "app/i18n.h"
+#include "app/logging.h"
 #include "app/settings.h"
+#include "core/media_probe.h"
 
 namespace {
 
@@ -44,6 +47,13 @@ ump::Engine& EditorPlayer::engine() {
     if (!engine_) {
         engine_ = std::make_unique<ump::Engine>();
         engine_->setAudioOnly(true);
+        // الصوت يمر من البرنامج ليُرقَّق أثناء التشغيل، على جهاز الصوت المختار
+        live_ = std::make_shared<ump::LivePitch>(settings_.text("audio_device", ""));
+        if (live_->ready()) {
+            engine_->setAudioTap(live_);
+        } else {
+            live_.reset();
+        }
         std::string error;
         initialized_ = engine_->initialize(&error);
         std::weak_ptr<bool> alive = alive_;
@@ -78,7 +88,15 @@ std::optional<double> EditorPlayer::position() const {
     if (path_.empty() || !engine_) {
         return std::nullopt;
     }
-    return engine_->position();
+    // ما يُسمع الآن متأخر عن VLC بقدر الترقيق والمخزن: [ و] على المسموع
+    const double heard = engine_->position() - (live_ ? live_->latencySeconds() : 0.0);
+    return std::max(0.0, heard);
+}
+
+void EditorPlayer::setLivePitch(double semitones, bool keepFormants) {
+    if (live_) {
+        live_->setPitch(semitones, keepFormants);
+    }
 }
 
 int EditorPlayer::seekStep(const std::string& kind) const { return settings_.seekStep(kind); }
@@ -94,6 +112,10 @@ void EditorPlayer::open(const std::string& path, std::optional<double> seekTo,
     auto& player = engine();
     if (!initialized_) {
         return;
+    }
+    if (live_) {
+        live_->start();
+        player.setAudioTapChannels(ump::media_probe::audioChannels(path));
     }
     loading_ = true;
     loadingPath_ = path;
@@ -255,6 +277,12 @@ void EditorPlayer::close() {
     if (closed_) {
         return;
     }
+    if (live_ && engine_ && !path_.empty()) {
+        char text[128] = {};
+        std::snprintf(text, sizeof(text), "مشغّل المحرر عند الإغلاق: الموضع %.2f، وما خرج إلى الجهاز %.2f",
+                      position().value_or(-1.0), live_->heardSeconds());
+        ump::logging::info(text);
+    }
     closed_ = true;
     *alive_ = false;
     timer_.Stop();
@@ -264,6 +292,7 @@ void EditorPlayer::close() {
         engine_->close();
         engine_->shutdown();
         engine_.reset();
+        live_.reset();
     }
     path_.clear();
 }

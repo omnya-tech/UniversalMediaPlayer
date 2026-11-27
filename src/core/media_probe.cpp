@@ -23,6 +23,7 @@ enum class Kind { None, Audio, Video };
 struct Result {
     Kind kind = Kind::None;
     std::string format;
+    int audioChannels = 0;
 };
 
 const std::set<std::string> kNonMediaExtensions = {
@@ -78,6 +79,9 @@ Result probeUncached(const std::string& path) {
         for (unsigned i = 0; i < context->nb_streams; ++i) {
             const AVStream* stream = context->streams[i];
             if (stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+                if (!audio) {
+                    result.audioChannels = stream->codecpar->ch_layout.nb_channels;
+                }
                 audio = true;
             } else if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
                        !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
@@ -175,6 +179,8 @@ bool hasVideo(const std::string& path) {
     }
     return formats::isVideoExtension(lower(formats::extensionOf(path)));
 }
+
+int audioChannels(const std::string& path) { return probe(path).audioChannels; }
 
 std::string formatLabel(const std::string& path) {
     std::string ext = lower(formats::extensionOf(path));

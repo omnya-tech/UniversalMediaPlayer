@@ -11,6 +11,8 @@ namespace ump::media_probe {
 bool isMediaFile(const std::string& path);
 // فيه صورة متحركة؟ من المحتوى، وإلا من الامتداد.
 bool hasVideo(const std::string& path);
+// قنوات أول مسار صوت (0: غير معروف)
+int audioChannels(const std::string& path);
 // اسم الصيغة للعرض: الامتداد المعروف، وإلا اسم الصيغة من المحتوى.
 std::string formatLabel(const std::string& path);
 // أول بايتات ملف أو بث فيها بصمة حاوية وسائط؟

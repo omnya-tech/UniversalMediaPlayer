@@ -9,6 +9,7 @@
 #include <wx/timer.h>
 
 #include "core/engine.h"
+#include "core/live_pitch.h"
 
 namespace ump {
 class I18n;
@@ -48,6 +49,9 @@ public:
     std::optional<Resume> release(const std::string& path);
     void reopen(const std::string& path, const Resume& resume);
 
+    // الترقيق والتضخيم على ما يُسمع الآن، بلا انقطاع (0: كما هو)
+    void setLivePitch(double semitones, bool keepFormants);
+
     void togglePlayPause();
     double seekRelative(double delta);
     std::optional<double> seekTo(double seconds);
@@ -73,6 +77,7 @@ private:
     OnPlaying onPlaying_;
     ReleaseElsewhere releaseElsewhere_;
     std::unique_ptr<ump::Engine> engine_;
+    std::shared_ptr<ump::LivePitch> live_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::string path_;
     std::string loadingPath_;

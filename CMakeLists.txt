@@ -109,6 +109,7 @@ set(UMP_SOURCES
     src/core/update_check.cpp
     src/core/audio_dsp.cpp
     src/core/alert_tone.cpp
+    src/core/live_pitch.cpp
     src/core/audio_devices.cpp
     src/core/audio_recorder.cpp
     src/app/output_folders.cpp

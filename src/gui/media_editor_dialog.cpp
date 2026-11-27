@@ -241,6 +241,8 @@ MediaEditorFrame::MediaEditorFrame(const ump::I18n& i18n, ump::Settings& setting
     SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
     buildUi();
     Bind(wxEVT_CHAR_HOOK, &MediaEditorFrame::onPlayerKey, this);
+    livePitchTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { applyLivePitch(); });
+    livePitchTimer_.Start(250);
     // Ctrl+Enter مسرّع: وإلا ضغط الزر الذي عليه التركيز قبل أن يصل إلى onPlayerKey
     const int runId = wxWindow::NewControlId();
     wxAcceleratorEntry run[2];
@@ -783,12 +785,18 @@ wxPanel* MediaEditorFrame::buildEnhancePage() {
         settings_.save();
     });
     sizer->Add(enhanceFormants_, 0, wxLEFT | wxRIGHT | wxTOP, 12);
-    auto* previewHint = new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_preview_hint")));
-    previewHint->Wrap(560);
-    sizer->Add(previewHint, 0, wxLEFT | wxRIGHT | wxTOP, 12);
-    auto* preview = new wxButton(page, wxID_ANY, wxU8(i18n_.t("editor_preview_button")));
-    preview->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { playPreview(); });
-    sizer->Add(preview, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+    auto* liveHint = new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_pitch_live_hint")));
+    liveHint->Wrap(560);
+    sizer->Add(liveHint, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+    // تغيير الدرجة أو الطابع يُسمع في الحال
+    enhancePitch_->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
+        applyLivePitch();
+        event.Skip();
+    });
+    enhanceFormants_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& event) {
+        applyLivePitch();
+        event.Skip();
+    });
     return page;
 }
 
@@ -1137,65 +1145,17 @@ ump::editor::EnhanceOptions MediaEditorFrame::enhanceOptions() const {
     return options;
 }
 
-std::string MediaEditorFrame::enhanceSignature() const {
-    // العينة صالحة للتنفيذ ما دام الملف والإعدادات كما سُمعت
-    const auto o = enhanceOptions();
-    return enhanceFile_.path + "|" + o.clean + "|" + std::to_string(o.level) + std::to_string(o.normalize) + "|" +
-           std::to_string(o.gainDb) + "|" + std::to_string(o.fadeIn) + "|" + std::to_string(o.fadeOut) + "|" +
-           std::to_string(o.pitchSemitones) + (o.keepFormants ? "f" : "");
-}
-
-void MediaEditorFrame::playPreview() {
-    const std::string path = enhanceFile_.path;
-    if (path.empty()) {
-        showError(i18n_.t("editor_err_choose_file"));
-        return;
-    }
-    const auto options = enhanceOptions();
-    if (!options.hasWork()) {
-        showError(i18n_.t("editor_err_nothing_to_enhance"));
-        return;
-    }
-    if (previewBusy_ || working_) {
-        return;
-    }
-    // من موضع المشغّل لو يسمع الملف نفسه، وإلا من أوله
-    double from = 0;
-    if (sameFile(player_->currentPath(), path)) {
-        from = player_->position().value_or(0.0);
-    }
-    previewBusy_ = true;
-    announce(i18n_.t("editor_preview_making"));
-    wchar_t temp[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp);
-    const fs::path output = fs::path(temp) / L"omnya_editor_sample.wav";
-    const std::string signature = enhanceSignature();
-    std::weak_ptr<bool> alive = alive_;
-    std::thread([this, alive, path, from, output, options, signature] {
-        std::string error;
-        std::atomic<bool> never{false};
-        try {
-            // المشغّل قد يقفل العينة السابقة: تُحذف أولًا
-            std::error_code ignored;
-            fs::remove(output, ignored);
-            ump::editor::enhancePreview(ump::paths::pathFromUtf8(path), from, kPreviewSeconds, output, options, never, i18n_);
-        } catch (const std::exception& failure) {
-            error = failure.what();
+void MediaEditorFrame::applyLivePitch() {
+    // الطبقة على ما يُسمع في صفحة التحسين وحدها، ولملف الصفحة نفسه
+    double semitones = 0;
+    bool keep = true;
+    if (enhancePitch_ && enhanceFormants_) {
+        keep = enhanceFormants_->GetValue();
+        if (currentPage() == kEnhance && !enhanceFile_.path.empty() && sameFile(player_->currentPath(), enhanceFile_.path)) {
+            semitones = kPitchSteps[static_cast<std::size_t>(std::max(0, enhancePitch_->GetSelection()))];
         }
-        wxTheApp->CallAfter([this, alive, output, from, signature, error] {
-            if (auto flag = alive.lock(); !flag || !*flag) {
-                return;
-            }
-            previewBusy_ = false;
-            if (!error.empty()) {
-                showError(i18n_.format("editor_preview_failed", {{"error", error}}));
-                return;
-            }
-            previewSignature_ = signature;
-            player_->open(ump::paths::pathToUtf8(output));
-            announce(i18n_.format("editor_preview_playing", {{"time", ump::time_input::formatPrecise(from)}}));
-        });
-    }).detach();
+    }
+    player_->setLivePitch(semitones, keep);
 }
 
 // ---------------------------------------------------------------- مكان الحفظ والاختصارات الشبحية
@@ -1578,8 +1538,6 @@ void MediaEditorFrame::onPlayerKey(wxKeyEvent& event) {
         } else {
             markEnd();
         }
-    } else if (ctrl && !alt && !shift && key == 'L' && currentPage() == kEnhance) {
-        playPreview();
     } else if (ctrl && !alt && !shift && key == 'P') {
         playerToggle();
     } else if (ctrl && !alt && !shift && key == 'G') {
@@ -1953,11 +1911,6 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::enhance
         showError(i18n_.t("editor_err_nothing_to_enhance"));
         return std::nullopt;
     }
-    if (previewSignature_ != enhanceSignature()) {
-        announce(i18n_.t("editor_preview_first"));
-        playPreview();
-        return std::nullopt;
-    }
     const auto [base, ext] = outputBase(path);
     const std::string output = uniquePath(base + " - " + i18n_.t("editor_enhance_name") + ext);
     return std::vector<NamedJob>{
@@ -2080,14 +2033,12 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::extract
 }
 
 void MediaEditorFrame::start() {
-    if (working_ || previewBusy_) {
+    if (working_) {
         return;
     }
     const int page = currentPage();
     askedFolder_.reset();
-    // العينة أولًا في التحسين: لا يُسأل عن مكان الحفظ لعينة
-    const bool needsPreview = page == kEnhance && previewSignature_ != enhanceSignature();
-    if (saveLocation() == "ask" && page != kTags && !needsPreview) {
+    if (saveLocation() == "ask" && page != kTags) {
         const std::string file = pageFile();
         wxDirDialog dialog(this, wxU8(i18n_.t("editor_save_ask_title")),
                            file.empty() ? wxString() : wxU8(ump::paths::pathToUtf8(ump::paths::pathFromUtf8(file).parent_path())),

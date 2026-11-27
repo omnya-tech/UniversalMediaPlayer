@@ -1,6 +1,7 @@
 #pragma once
 
 #include <wx/wx.h>
+#include <wx/timer.h>
 
 #include <atomic>
 #include <filesystem>
@@ -138,8 +139,7 @@ private:
     void setMark(media_editor_ui::TimeField& field, double seconds);
     // العينة قبل التحسين
     ump::editor::EnhanceOptions enhanceOptions() const;
-    std::string enhanceSignature() const;
-    void playPreview();
+    void applyLivePitch();
     // مكان الحفظ والاختصارات الشبحية
     std::string saveLocation() const;
     void refreshSaveLocation();
@@ -245,8 +245,7 @@ private:
     wxWindow* pageParent_ = nullptr;
     wxChoice* enhancePitch_ = nullptr;
     wxCheckBox* enhanceFormants_ = nullptr;
-    std::string previewSignature_;
-    bool previewBusy_ = false;
+    wxTimer livePitchTimer_;
     wxChoice* saveLocation_ = nullptr;
     wxButton* saveBrowse_ = nullptr;
     std::optional<std::filesystem::path> askedFolder_;
