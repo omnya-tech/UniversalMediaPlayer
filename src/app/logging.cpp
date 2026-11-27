@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <ctime>
@@ -87,14 +88,40 @@ bool g_handlersInstalled = false;
     std::abort();
 }
 
+// «module.dll+0x1234»: اسم الملف الذي فيه العنوان وبُعده عن أوله
+std::string whereIs(const void* address) {
+    HMODULE module = nullptr;
+    char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(address), &module) &&
+        module) {
+        char path[MAX_PATH] = {};
+        GetModuleFileNameA(module, path, MAX_PATH);
+        const char* slash = std::strrchr(path, 0x5C);
+        std::snprintf(name, sizeof(name), "%s", slash ? slash + 1 : path);
+    }
+    char text[MAX_PATH + 32] = {};
+    std::snprintf(text, sizeof(text), "%s+0x%llX", name,
+                  static_cast<unsigned long long>(reinterpret_cast<const char*>(address) -
+                                                  reinterpret_cast<const char*>(module)));
+    return text;
+}
+
 LONG WINAPI crashFilter(EXCEPTION_POINTERS* info) {
-    char buffer[256] = {};
     if (info && info->ExceptionRecord) {
-        std::snprintf(buffer, sizeof(buffer),
-                      "Unhandled SEH exception 0x%08lX at address %p",
-                      static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
-                      info->ExceptionRecord->ExceptionAddress);
-        writeCrash(buffer);
+        std::string text = "Unhandled SEH exception ";
+        char code[32] = {};
+        std::snprintf(code, sizeof(code), "0x%08lX", static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode));
+        text += code;
+        text += " at " + whereIs(info->ExceptionRecord->ExceptionAddress);
+        // الاستدعاءات فوق المرشِّح على الخيط نفسه، ومنها مكان الانهيار
+        void* frames[24] = {};
+        const USHORT count = CaptureStackBackTrace(0, 24, frames, nullptr);
+        text += " | stack:";
+        for (USHORT i = 0; i < count; ++i) {
+            text += " " + whereIs(frames[i]);
+        }
+        writeCrash(text.c_str());
     }
     return EXCEPTION_EXECUTE_HANDLER;
 }
