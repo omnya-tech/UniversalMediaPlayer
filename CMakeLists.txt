@@ -44,6 +44,9 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(FFMPEG REQUIRED)
 # PortAudio ثابتة: أجهزة الإدخال للمسجّل (MME وDirectSound وWASAPI)
 find_package(portaudio CONFIG REQUIRED)
+# تغيير طبقة الصوت بلا نبرة الروبوت: Signalsmith Stretch، رؤوس فقط داخل المشروع
+# (من vcpkg كانت ستعيد بناء كل المكتبات المثبتة)
+set(SIGNALSMITH_STRETCH_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith")
 
 # ---------------------------------------------------------------------------
 # VLC لكل معمارية (يجهّزه tools/setup_deps.ps1)
@@ -138,7 +141,7 @@ set(UMP_SOURCES
 add_executable(UniversalMediaPlayer WIN32 ${UMP_SOURCES})
 set_target_properties(UniversalMediaPlayer PROPERTIES OUTPUT_NAME "${UMP_EXE_NAME}")
 
-target_include_directories(UniversalMediaPlayer PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+target_include_directories(UniversalMediaPlayer PRIVATE src ${FFMPEG_INCLUDE_DIRS} ${SIGNALSMITH_STRETCH_INCLUDE})
 target_link_directories(UniversalMediaPlayer PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_compile_definitions(UniversalMediaPlayer PRIVATE UMP_VERSION="${PROJECT_VERSION}")
 
@@ -224,6 +227,6 @@ add_executable(editor_core_test EXCLUDE_FROM_ALL
     src/core/arabic_text.cpp src/core/media_editor.cpp src/core/time_input.cpp src/core/chapters.cpp
     src/core/converter.cpp src/core/media_probe.cpp src/core/formats.cpp
 )
-target_include_directories(editor_core_test PRIVATE src ${FFMPEG_INCLUDE_DIRS})
+target_include_directories(editor_core_test PRIVATE src ${FFMPEG_INCLUDE_DIRS} ${SIGNALSMITH_STRETCH_INCLUDE})
 target_link_directories(editor_core_test PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_link_libraries(editor_core_test PRIVATE ${FFMPEG_LIBRARIES} ws2_32 bcrypt shell32 ole32 oleaut32 uuid winmm)

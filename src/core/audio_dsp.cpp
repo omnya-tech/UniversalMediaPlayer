@@ -1,5 +1,7 @@
 #include "core/audio_dsp.h"
 
+#include <signalsmith-stretch/signalsmith-stretch.h>
+
 extern "C" {
 #include <libavfilter/avfilter.h>
 #include <libavfilter/buffersink.h>
@@ -482,6 +484,85 @@ MicVerdict analyseMic(const std::vector<float>& samples, int clipEvents) {
         verdict.code = "ok";
     }
     return verdict;
+}
+
+// ===================================================================== طبقة الصوت
+
+struct PitchShifter::Impl {
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    int channels = 1;
+    long long skip = 0;      // تأخير المكتبة: أول ما يخرج منها قبل الصوت الحقيقي
+    long long fed = 0;       // ما دخل من الصوت الحقيقي
+    long long emitted = 0;   // ما خرج منه بعد التأخير
+    std::vector<std::vector<float>> in;
+    std::vector<std::vector<float>> out;
+};
+
+PitchShifter::PitchShifter(int sampleRate, int channels, double semitones) : impl_(std::make_unique<Impl>()) {
+    impl_->channels = std::max(1, channels);
+    impl_->stretch.presetDefault(impl_->channels, static_cast<float>(sampleRate));
+    // حد النغمية الموصى به للكلام: ما فوق 8 كيلوهرتز يُنقل كما هو بلا تنغيم
+    impl_->stretch.setTransposeSemitones(static_cast<float>(semitones), 8000.0f / static_cast<float>(sampleRate));
+    impl_->skip = impl_->stretch.inputLatency() + impl_->stretch.outputLatency();
+    impl_->in.assign(static_cast<std::size_t>(impl_->channels), {});
+    impl_->out.assign(static_cast<std::size_t>(impl_->channels), {});
+}
+
+PitchShifter::~PitchShifter() = default;
+
+Block PitchShifter::run(const float* interleaved, int frames, bool silence) {
+    Impl& d = *impl_;
+    const auto count = static_cast<std::size_t>(frames);
+    for (int c = 0; c < d.channels; ++c) {
+        auto& channel = d.in[static_cast<std::size_t>(c)];
+        channel.assign(count, 0.0f);
+        if (!silence) {
+            for (std::size_t i = 0; i < count; ++i) {
+                channel[i] = interleaved[i * static_cast<std::size_t>(d.channels) + static_cast<std::size_t>(c)];
+            }
+        }
+        d.out[static_cast<std::size_t>(c)].assign(count, 0.0f);
+    }
+    d.stretch.process(d.in, frames, d.out, frames);
+    Block block{{}, d.channels};
+    block.data.reserve(count * static_cast<std::size_t>(d.channels));
+    for (std::size_t i = 0; i < count; ++i) {
+        // التأخير أولًا، ثم لا يزيد الناتج عن طول الداخل
+        if (d.skip > 0) {
+            --d.skip;
+            continue;
+        }
+        if (d.emitted >= d.fed) {
+            break;
+        }
+        for (int c = 0; c < d.channels; ++c) {
+            block.data.push_back(d.out[static_cast<std::size_t>(c)][i]);
+        }
+        ++d.emitted;
+    }
+    return block;
+}
+
+Block PitchShifter::push(const Block& block) {
+    const int frames = static_cast<int>(block.frames());
+    if (frames <= 0) {
+        return Block{{}, impl_->channels};
+    }
+    impl_->fed += frames;
+    return run(block.data.data(), frames, false);
+}
+
+Block PitchShifter::flush() {
+    // سكوت بطول التأخير يُخرج آخر الصوت الحقيقي من المكتبة
+    Block result{{}, impl_->channels};
+    long long left = impl_->stretch.inputLatency() + impl_->stretch.outputLatency() + 1;
+    while (left > 0 && impl_->emitted < impl_->fed) {
+        const int frames = static_cast<int>(std::min<long long>(left, 4096));
+        Block part = run(nullptr, frames, true);
+        result.data.insert(result.data.end(), part.data.begin(), part.data.end());
+        left -= frames;
+    }
+    return result;
 }
 
 }  // namespace ump::dsp

@@ -1462,12 +1462,6 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
     const double total = duration(path, i18n);
     // السلسلة بالترتيب لما اختاره المستخدم، ومحدد في آخرها بعد أي تعلية
     std::vector<std::pair<std::string, std::string>> filters;
-    // طبقة الصوت أولًا: تغيير معدل العينة يرفع الصوت أو يخفضه ويسرّعه أو يبطئه،
-    // ثم يُعاد المعدل، وatempo يعيد السرعة كما كانت
-    std::optional<double> pitchFactor;
-    if (options.pitchSemitones) {
-        pitchFactor = std::pow(2.0, options.pitchSemitones / 12.0);
-    }
     if (options.clean == "clean" || options.clean == "denoise") {
         filters.push_back({"highpass", "f=80:poles=2"});
         filters.push_back({"highpass", "f=80:poles=2"});
@@ -1502,12 +1496,10 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
         }
         const int channels = audio->codecpar->ch_layout.nb_channels == 1 ? 1 : 2;
         const int rate = audio->codecpar->sample_rate;
-        if (pitchFactor) {
-            char text[64] = {};
-            std::snprintf(text, sizeof(text), "%.6f", 1.0 / *pitchFactor);
-            filters.insert(filters.begin(), {{"asetrate", std::to_string(static_cast<long long>(std::llround(rate * *pitchFactor)))},
-                                             {"aresample", std::to_string(rate)},
-                                             {"atempo", text}});
+        // طبقة الصوت أولًا (قبل الفلاتر)، والسرعة والطول كما هما
+        std::unique_ptr<dsp::PitchShifter> pitch;
+        if (options.pitchSemitones) {
+            pitch = std::make_unique<dsp::PitchShifter>(rate, channels, options.pitchSemitones);
         }
         dsp::FilterChain chain(rate, channels, filters);
         // العينة صوت فقط: لا فيديو فيها
@@ -1530,6 +1522,11 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
         swr_init(toFloat);
         av_channel_layout_uninit(&layout);
         const auto emit = [&](const dsp::Block& block) { encoder->addInterleaved(block.data, channels); };
+        const auto feed = [&](const dsp::Block& block) {
+            if (!block.empty()) {
+                emit(chain.push(block));
+            }
+        };
         const auto convert = [&](AVFrame* frame) {
             const int capacity = swr_get_out_samples(toFloat, frame ? frame->nb_samples : 0) + 64;
             dsp::Block block{std::vector<float>(static_cast<std::size_t>(capacity) * channels), channels};
@@ -1539,7 +1536,7 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
                                              frame ? frame->nb_samples : 0);
             if (produced > 0) {
                 block.data.resize(static_cast<std::size_t>(produced) * channels);
-                emit(chain.push(block));
+                feed(pitch ? pitch->push(block) : block);
             }
         };
         long long videoOrigin = AV_NOPTS_VALUE;
@@ -1601,6 +1598,9 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
             av_frame_unref(frame);
         }
         convert(nullptr);
+        if (pitch) {
+            feed(pitch->flush());
+        }
         emit(chain.flush());
         encoder->finish();
         av_frame_free(&frame);

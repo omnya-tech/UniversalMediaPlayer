@@ -67,6 +67,44 @@ void writeToneWav(const fs::path& path) {
     }
 }
 
+// تردد القناة الأولى في ملف WAV بعدّ مرات عبور الصفر صعودًا بين from وto ثانية
+double wavFrequency(const fs::path& path, double from, double to) {
+    std::ifstream in(path, std::ios::binary);
+    char id[4];
+    unsigned size = 0;
+    in.seekg(12);
+    int channels = 1;
+    int rate = 44100;
+    while (in.read(id, 4) && in.read(reinterpret_cast<char*>(&size), 4)) {
+        if (std::string(id, 4) == "fmt ") {
+            std::vector<char> fmt(size);
+            in.read(fmt.data(), size);
+            channels = *reinterpret_cast<unsigned short*>(&fmt[2]);
+            rate = static_cast<int>(*reinterpret_cast<unsigned*>(&fmt[4]));
+        } else if (std::string(id, 4) == "data") {
+            const long long first = static_cast<long long>(from * rate);
+            const long long last = static_cast<long long>(to * rate);
+            in.seekg(first * channels * 2, std::ios::cur);
+            short previous = 0;
+            long long crossings = 0;
+            for (long long i = first; i < last; ++i) {
+                std::vector<short> frame(static_cast<std::size_t>(channels));
+                if (!in.read(reinterpret_cast<char*>(frame.data()), channels * 2)) {
+                    break;
+                }
+                if (previous < 0 && frame[0] >= 0) {
+                    ++crossings;
+                }
+                previous = frame[0];
+            }
+            return crossings / (to - from);
+        } else {
+            in.seekg(size + (size & 1), std::ios::cur);
+        }
+    }
+    return 0;
+}
+
 // فيديو 20 ثانية 320×240 بـ 25 إطارًا وإطار مفتاحي كل ثانية، وصوت AAC.
 void writeVideo(const fs::path& path) {
     AVFormatContext* out = nullptr;
@@ -367,6 +405,16 @@ int main(int argc, char** argv) {
         const auto lower = dir / "lower.wav";
         editor::enhanceFile(wav, lower, pitch, cancel, none, i18n);
         check(approx(editor::duration(lower, i18n), 30, 0.3), "pitch down keeps length " + std::to_string(editor::duration(lower, i18n)));
+        // الطبقة تتغير فعلًا بقدر الدرجات: 440 هرتز −5 = 329.6، و+4 = 554.4
+        const double lowerHz = wavFrequency(lower, 2, 8);
+        check(approx(lowerHz, 329.63, 3.5), "pitch -5 gives " + std::to_string(lowerHz) + " Hz");
+        pitch.pitchSemitones = 4;
+        const auto higherWav = dir / "higher.wav";
+        editor::enhanceFile(wav, higherWav, pitch, cancel, none, i18n);
+        const double higherHz = wavFrequency(higherWav, 2, 8);
+        check(approx(higherHz, 554.37, 5.5), "pitch +4 gives " + std::to_string(higherHz) + " Hz");
+        check(approx(editor::duration(higherWav, i18n), editor::duration(wav, i18n), 0.01), "pitch keeps exact length");
+        pitch.pitchSemitones = -5;
         // العينة: عشر ثوانٍ من الثانية 5، صوتًا فقط
         const auto sample = dir / "sample.wav";
         editor::enhancePreview(mp4, 5, 10, sample, pitch, cancel, i18n);

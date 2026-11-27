@@ -37,6 +37,24 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// رفع طبقة الصوت أو خفضها بأنصاف الدرجات والسرعة كما هي (Signalsmith Stretch):
+// يعمل على ترددات الصوت لا على قطع منه تُلصق متداخلة، فلا يخرج بنبرة الروبوت
+// التي تتركها asetrate مع atempo. الناتج بطول الداخل نفسه بالضبط.
+class PitchShifter {
+public:
+    PitchShifter(int sampleRate, int channels, double semitones);
+    ~PitchShifter();
+    PitchShifter(const PitchShifter&) = delete;
+    PitchShifter& operator=(const PitchShifter&) = delete;
+    Block push(const Block& block);
+    Block flush();
+
+private:
+    Block run(const float* interleaved, int frames, bool silence);
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // تقليل الضوضاء الثابتة بمرشح Wiener في مجال التردد (core/voice_enhance.NoiseReducer).
 class NoiseReducer {
 public:
