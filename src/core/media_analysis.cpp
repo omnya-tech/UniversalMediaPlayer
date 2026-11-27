@@ -33,6 +33,7 @@ constexpr double kLowestDb = -50.0;
 constexpr double kHighestDb = -20.0;
 constexpr int kSmoothWindows = 9;
 constexpr int kMergeWindows = 5;
+constexpr double kLetterShare = 0.75;
 
 double percentile(std::vector<double> values, double p) {
     // مثل numpy.percentile (الاستيفاء الخطي).
@@ -104,6 +105,35 @@ std::vector<Silence> silencesFrom(const std::vector<double>& raw, double minSile
             }
             runStart = -1;
         }
+    }
+    // التنعيم والدمج والحد العالي في «الأقصى» يُدخلون في السكوت حرفًا قصيرًا أو
+    // خفيفًا (القلقلة في «د» من «صدق» مثلًا): كل سكتة تُقسم عند أي نافذة صوتها
+    // الحقيقي يعلو على هدوء الخلفية بثلاثة أرباع المسافة إلى الحد، فلا يبقى في
+    // السكوت إلا ما قرب من الخلفية فعلًا (والنَّفَس والصدى الخفيفان معه).
+    if (automatic && !raw.empty()) {
+        std::vector<double> decibels;
+        decibels.reserve(raw.size());
+        for (double level : raw) {
+            decibels.push_back(20.0 * std::log10(std::max(level, 1e-6)));
+        }
+        const double quiet = percentile(decibels, kQuietPercentile);
+        const double cutDb = std::min(thresholdDb, quiet + std::max(4.0, (thresholdDb - quiet) * kLetterShare));
+        const double cut = std::pow(10.0, cutDb / 20.0);
+        std::vector<std::pair<int, int>> split;
+        for (const auto& [a, b] : runs) {
+            int start = -1;
+            for (int index = a; index <= b; ++index) {
+                const bool loud = index >= b || index >= static_cast<int>(raw.size()) ||
+                                  raw[static_cast<std::size_t>(index)] >= cut;
+                if (!loud && start < 0) {
+                    start = index;
+                } else if (loud && start >= 0) {
+                    split.emplace_back(start, index);
+                    start = -1;
+                }
+            }
+        }
+        runs = std::move(split);
     }
     std::vector<Silence> result;
     for (const auto& [a, b] : runs) {

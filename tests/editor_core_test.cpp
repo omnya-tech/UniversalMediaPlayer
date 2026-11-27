@@ -363,6 +363,51 @@ int main(int argc, char** argv) {
         check(actual.size() == 2 && approx(editor::duration(outs[0], i18n), 11.5, 0.3), "splitIntoParts at silences");
         check(editor::equalPoints(30, 10) == std::vector<double>({10, 20}), "equalPoints");
     }
+    // تخطي السكوت لا يأكل حرفًا قصيرًا عاليًا بين سكتتين (القلقلة في «د»)
+    {
+        const fs::path burst = dir / "qalqala.wav";
+        const int rate = 16000;
+        std::vector<short> samples;
+        const auto add = [&](double seconds, double hz, double amplitude) {
+            const int count = static_cast<int>(seconds * rate);
+            for (int i = 0; i < count; ++i) {
+                const double noise = ((i * 1103515245u + 12345u) % 2000) / 1000.0 - 1.0;  // وشيش خفيف
+                samples.push_back(static_cast<short>(amplitude * std::sin(2 * 3.14159265 * hz * i / rate) + 40 * noise));
+            }
+        };
+        for (int repeat = 0; repeat < 6; ++repeat) {
+            add(1.5, 220, 9000);   // تلاوة
+            add(0.5, 0, 0);        // وقفة
+            add(0.03, 1800, 400);  // «د» قصيرة خفيفة (كانت تُؤكل)
+            add(0.5, 0, 0);        // وقفة
+        }
+        add(1.5, 220, 9000);
+        {
+            std::ofstream out(burst, std::ios::binary);
+            const auto u32 = [&](unsigned v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+            const auto u16 = [&](unsigned short v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+            out.write("RIFF", 4);
+            u32(36 + static_cast<unsigned>(samples.size() * 2));
+            out.write("WAVEfmt ", 8);
+            u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            out.write("data", 4);
+            u32(static_cast<unsigned>(samples.size() * 2));
+            out.write(reinterpret_cast<const char*>(samples.data()), static_cast<std::streamsize>(samples.size() * 2));
+        }
+        // المستوى الأقصى: سكتات من 0.3 ثانية وهامش 12 ديسيبل
+        const auto found = analysis::findSilences(burst, 0.3, 12, cancel, {});
+        bool eaten = false;
+        for (int repeat = 0; repeat < 6; ++repeat) {
+            const double letter = repeat * 2.53 + 1.5 + 0.5;
+            for (const auto& [a, b] : found) {
+                if (a + 0.04 < letter && b - 0.04 > letter + 0.03) {
+                    eaten = true;
+                }
+            }
+        }
+        check(!eaten && found.size() >= 10, "skip keeps a short loud letter between pauses (" +
+                                                std::to_string(found.size()) + " pauses)");
+    }
     // الفصول
     {
         const auto out = dir / "chapters.mp3";
