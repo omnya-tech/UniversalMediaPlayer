@@ -14,6 +14,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -590,7 +591,38 @@ private:
     long long count_ = 0;
 };
 
-std::unique_ptr<AudioEncoder> audioEncoderFor(Output& out, const fs::path& output, const AVStream* audio, bool video) {
+// معدل بث المسار: من المسار نفسه، وإلا من معدل الملف كله بعد طرح المسارات المعروفة
+// (ogg وwebm لا يكتبان معدل المسار)
+long long streamBitrate(const AVFormatContext* container, const AVStream* stream) {
+    if (stream->codecpar->bit_rate > 0) {
+        return stream->codecpar->bit_rate;
+    }
+    if (!container || container->bit_rate <= 0) {
+        return 0;
+    }
+    long long rest = container->bit_rate;
+    int unknown = 0;
+    for (unsigned i = 0; i < container->nb_streams; ++i) {
+        const AVStream* other = container->streams[i];
+        const auto type = other->codecpar->codec_type;
+        if (type != AVMEDIA_TYPE_AUDIO && type != AVMEDIA_TYPE_VIDEO) {
+            continue;
+        }
+        if (other->disposition & AV_DISPOSITION_ATTACHED_PIC) {
+            continue;
+        }
+        if (other->codecpar->bit_rate > 0) {
+            rest -= other->codecpar->bit_rate;
+        } else {
+            ++unknown;
+        }
+    }
+    // مسار واحد مجهول المعدل: الباقي كله له
+    return unknown == 1 && rest > 0 ? rest : 0;
+}
+
+std::unique_ptr<AudioEncoder> audioEncoderFor(Output& out, const fs::path& output, const AVStream* audio, bool video,
+                                              const AVFormatContext* container) {
     const std::string ext = lowerExtension(output);
     std::string codecName;
     int forceRate = 0;
@@ -608,7 +640,27 @@ std::unique_ptr<AudioEncoder> audioEncoderFor(Output& out, const fs::path& outpu
         forceChannels = format->forceChannels;
         defaultBitrate = format->defaultBitrate;
     }
-    const AVCodec* codec = encoderFor(codecName, audio->codecpar->codec_id);
+    // مرمّز الأصل نفسه لو يقبله الملف الناتج: رسالة opus في .oga تبقى opus
+    // لا vorbis، والناتج كالأصل
+    const AVCodec* codec = nullptr;
+    const AVCodecID sourceCodec = audio->codecpar->codec_id;
+    const AVCodecDescriptor* descriptor = avcodec_descriptor_get(sourceCodec);
+    const bool lossy = descriptor && (descriptor->props & AV_CODEC_PROP_LOSSY) && !(descriptor->props & AV_CODEC_PROP_LOSSLESS);
+    // ogg وأمثاله لا تُجيب بنعم أو لا: الناتج بصيغة الأصل نفسها يقبل مرمّزه
+    const int supported = avformat_query_codec(out->oformat, sourceCodec, FF_COMPLIANCE_EXPERIMENTAL);
+    const bool sameContainer = container && container->iformat && container->iformat->name && out->oformat->name &&
+                               std::string(container->iformat->name).find(out->oformat->name) != std::string::npos;
+    if (lossy && (supported == 1 || (supported < 0 && sameContainer))) {
+        codec = encoderFor(sourceCodec == AV_CODEC_ID_OPUS ? "libopus" : "", sourceCodec);
+        if (codec) {
+            // قيود الصيغة كانت لمرمّزها المعتاد (vorbis ستيريو في ogg)
+            forceChannels = 0;
+            forceRate = sourceCodec == AV_CODEC_ID_OPUS ? 48000 : forceRate;
+        }
+    }
+    if (!codec) {
+        codec = encoderFor(codecName, sourceCodec);
+    }
     if (!codec) {
         throw Error("encoder");
     }
@@ -626,7 +678,9 @@ std::unique_ptr<AudioEncoder> audioEncoderFor(Output& out, const fs::path& outpu
                               ? static_cast<const AVSampleFormat*>(formats)[0]
                               : AV_SAMPLE_FMT_FLTP;
     context->time_base = AVRational{1, context->sample_rate};
-    const long long bitrate = audio->codecpar->bit_rate > 0 ? audio->codecpar->bit_rate : defaultBitrate;
+    // معدل الأصل نفسه، وإلا المعتاد للصيغة
+    const long long sourceBitrate = streamBitrate(container, audio);
+    const long long bitrate = sourceBitrate > 0 ? sourceBitrate : defaultBitrate;
     if (bitrate > 0) {
         context->bit_rate = bitrate;
     }
@@ -645,7 +699,8 @@ std::unique_ptr<AudioEncoder> audioEncoderFor(Output& out, const fs::path& outpu
     return std::make_unique<AudioEncoder>(out, context, stream);
 }
 
-std::unique_ptr<VideoEncoder> videoEncoderFor(Output& out, const fs::path& output, const AVStream* video) {
+std::unique_ptr<VideoEncoder> videoEncoderFor(Output& out, const fs::path& output, const AVStream* video,
+                                              const AVFormatContext* container) {
     const auto* format = media_formats::videoFormat(lowerExtension(output));
     const AVCodec* codec = encoderFor(format ? format->videoCodec : std::string(), video->codecpar->codec_id);
     if (!codec) {
@@ -678,13 +733,19 @@ std::unique_ptr<VideoEncoder> videoEncoderFor(Output& out, const fs::path& outpu
     }
     AVDictionary* options = nullptr;
     const std::string name = codec->name;
+    // معدل بث الأصل نفسه ليبقى الناتج مثله، وإلا جودة ثابتة
+    const long long bitrate = streamBitrate(container, video);
     if (name == "libx264" || name == "libx265") {
         av_dict_set(&options, "preset", "veryfast", 0);
+    }
+    if (bitrate > 0) {
+        context->bit_rate = bitrate;
+        context->rc_max_rate = bitrate * 3 / 2;
+        context->rc_buffer_size = static_cast<int>(std::min<long long>(bitrate * 2, INT_MAX));
+    } else if (name == "libx264" || name == "libx265") {
         av_dict_set(&options, "crf", "18", 0);
     } else if (media_formats::crfSupported(name)) {
         av_dict_set(&options, "crf", "30", 0);
-    } else if (video->codecpar->bit_rate > 0) {
-        context->bit_rate = video->codecpar->bit_rate;
     }
     const int opened = avcodec_open2(context, codec, &options);
     av_dict_free(&options);
@@ -926,8 +987,8 @@ void write(const std::vector<Source>& sources, const fs::path& output, const std
         fs::create_directories(output.parent_path(), error);
         Output out(output, outputFormat(output, templ.get()), i18n);
         if (reencode) {
-            auto videoEncoder = video ? videoEncoderFor(out, output, video) : nullptr;
-            auto audioEncoder = audio ? audioEncoderFor(out, output, audio, video != nullptr) : nullptr;
+            auto videoEncoder = video ? videoEncoderFor(out, output, video, templ.get()) : nullptr;
+            auto audioEncoder = audio ? audioEncoderFor(out, output, audio, video != nullptr, templ.get()) : nullptr;
             out.begin(i18n);
             encodeSegments(videoEncoder.get(), audioEncoder.get(), sources, cancel, progressTotal, i18n);
             out.close();
@@ -1453,7 +1514,7 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
         const AVStream* keepVideo = range ? nullptr : video;
         Output out(output, range ? std::string("wav") : outputFormat(output, source.get()), i18n);
         AVStream* outVideo = keepVideo ? out.copyOf(keepVideo) : nullptr;
-        auto encoder = audioEncoderFor(out, output, audio, keepVideo != nullptr);
+        auto encoder = audioEncoderFor(out, output, audio, keepVideo != nullptr, source.get());
         out.begin(i18n);
         encoder->prepareInterleaved(rate, channels);
         const AVCodec* codec = avcodec_find_decoder(audio->codecpar->codec_id);

@@ -194,11 +194,50 @@ int main(int argc, char** argv) {
         std::cerr << "usage: editor_core_test <folder>\n";
         return 2;
     }
-    const fs::path dir = argv[1];
-    fs::create_directories(dir);
     I18n i18n("ar");
     std::atomic<bool> cancel{false};
     const editor::Progress none;
+    if (argc == 4 && std::string(argv[1]) == "--probe-cut") {
+        // قياس: يقص ملفًا في منتصفه ويطبع معدل البث قبل القص وبعده
+        const auto report = [](const fs::path& path) {
+            AVFormatContext* f = nullptr;
+            if (avformat_open_input(&f, path.string().c_str(), nullptr, nullptr) < 0) {
+                std::cout << "cannot open\n";
+                return;
+            }
+            avformat_find_stream_info(f, nullptr);
+            const double seconds = f->duration > 0 ? f->duration / 1e6 : 0;
+            const auto size = fs::file_size(path);
+            std::cout << path.filename().string() << ": " << f->iformat->name << ", " << seconds << " s, container "
+                      << f->bit_rate / 1000 << " kbps, size/duration " << (seconds > 0 ? size * 8 / seconds / 1000 : 0)
+                      << " kbps";
+            for (unsigned i = 0; i < f->nb_streams; ++i) {
+                const auto* p = f->streams[i]->codecpar;
+                std::cout << " | " << avcodec_get_name(p->codec_id) << " " << p->bit_rate / 1000 << " kbps " << p->sample_rate
+                          << " Hz " << p->ch_layout.nb_channels << " ch";
+            }
+            std::cout << "\n";
+            avformat_close_input(&f);
+        };
+        const fs::path source = fs::u8path(argv[2]);
+        const fs::path outDir = fs::u8path(argv[3]);
+        fs::create_directories(outDir);
+        const auto ext = source.extension();
+        const fs::path first = outDir / (L"part1" + ext.wstring());
+        const fs::path second = outDir / (L"part2" + ext.wstring());
+        report(source);
+        editor::splitFile(source, editor::duration(source, i18n) / 2, first, second, cancel, none, i18n, true);
+        report(first);
+        report(second);
+        editor::EnhanceOptions options;
+        options.normalize = true;
+        const fs::path enhanced = outDir / (L"enhanced" + ext.wstring());
+        editor::enhanceFile(source, enhanced, options, cancel, none, i18n);
+        report(enhanced);
+        return 0;
+    }
+    const fs::path dir = argv[1];
+    fs::create_directories(dir);
 
     // الوقت
     check(time_input::parse("1:30.5") && approx(*time_input::parse("1:30.5"), 90.5, 1e-9), "parse 1:30.5");
@@ -344,6 +383,40 @@ int main(int argc, char** argv) {
         editor::enhanceFile(mp4, enhancedVideo, options, cancel, none, i18n);
         check(editor::hasVideo(enhancedVideo, i18n) && approx(editor::duration(enhancedVideo, i18n), 20, 0.3),
               "enhance mp4 keeps video");
+    }
+    // معدل البث: ما يُعاد ترميزه يأخذ معدل الأصل ومرمّزه
+    {
+        const auto info = [](const fs::path& path, AVMediaType type) {
+            AVFormatContext* f = nullptr;
+            std::pair<AVCodecID, long long> result{AV_CODEC_ID_NONE, 0};
+            if (avformat_open_input(&f, path.string().c_str(), nullptr, nullptr) < 0) {
+                return result;
+            }
+            avformat_find_stream_info(f, nullptr);
+            const int index = av_find_best_stream(f, type, -1, -1, nullptr, 0);
+            if (index >= 0) {
+                result = {f->streams[index]->codecpar->codec_id, f->streams[index]->codecpar->bit_rate};
+            }
+            avformat_close_input(&f);
+            return result;
+        };
+        const auto first = dir / "precise1.mp4";
+        const auto second = dir / "precise2.mp4";
+        editor::splitFile(mp4, 10, first, second, cancel, none, i18n, true);
+        const long long source = info(mp4, AVMEDIA_TYPE_VIDEO).second;
+        const long long cut = info(first, AVMEDIA_TYPE_VIDEO).second;
+        check(source > 0 && cut > source * 6 / 10,
+              "precise video cut keeps bitrate " + std::to_string(cut / 1000) + " of " + std::to_string(source / 1000));
+        // رسالة opus في .oga تبقى opus بعد التحسين
+        const auto opus = dir / "voice.opus";
+        convert(wav, opus, ".opus", i18n);
+        const auto oga = dir / "voice.oga";
+        fs::copy_file(opus, oga, fs::copy_options::overwrite_existing);
+        editor::EnhanceOptions level;
+        level.normalize = true;
+        const auto enhancedOga = dir / "voice_enhanced.oga";
+        editor::enhanceFile(oga, enhancedOga, level, cancel, none, i18n);
+        check(info(enhancedOga, AVMEDIA_TYPE_AUDIO).first == AV_CODEC_ID_OPUS, "oga opus stays opus");
     }
     // البيانات والغلاف
     {
