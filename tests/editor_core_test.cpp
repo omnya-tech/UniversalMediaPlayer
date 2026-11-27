@@ -318,6 +318,26 @@ int main(int argc, char** argv) {
         const auto enhanced = dir / "enhanced.mp3";
         editor::enhanceFile(mp3, enhanced, options, cancel, none, i18n);
         check(approx(editor::duration(enhanced, i18n), 30, 0.3), "enhance mp3 " + std::to_string(editor::duration(enhanced, i18n)));
+        // الترقيق والتضخيم: المدة كما هي (بلا تسريع)
+        editor::EnhanceOptions pitch;
+        pitch.pitchSemitones = 4;
+        const auto higher = dir / "higher.mp3";
+        editor::enhanceFile(mp3, higher, pitch, cancel, none, i18n);
+        check(approx(editor::duration(higher, i18n), 30, 0.3), "pitch up keeps length " + std::to_string(editor::duration(higher, i18n)));
+        pitch.pitchSemitones = -5;
+        const auto lower = dir / "lower.wav";
+        editor::enhanceFile(wav, lower, pitch, cancel, none, i18n);
+        check(approx(editor::duration(lower, i18n), 30, 0.3), "pitch down keeps length " + std::to_string(editor::duration(lower, i18n)));
+        // العينة: عشر ثوانٍ من الثانية 5، صوتًا فقط
+        const auto sample = dir / "sample.wav";
+        editor::enhancePreview(mp4, 5, 10, sample, pitch, cancel, i18n);
+        check(approx(editor::duration(sample, i18n), 10, 0.3) && !editor::hasVideo(sample, i18n),
+              "preview 10s " + std::to_string(editor::duration(sample, i18n)));
+        editor::EnhanceOptions fadeOnly;
+        fadeOnly.fadeOut = 3;
+        const auto plain = dir / "plain_sample.wav";
+        editor::enhancePreview(mp3, 0, 10, plain, fadeOnly, cancel, i18n);
+        check(approx(editor::duration(plain, i18n), 10, 0.3), "preview with fade-out only");
         const auto enhancedVideo = dir / "enhanced.mp4";
         options = {};
         options.level = true;

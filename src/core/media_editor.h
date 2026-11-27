@@ -95,12 +95,18 @@ struct EnhanceOptions {
     int gainDb = 0;
     double fadeIn = 0;
     double fadeOut = 0;
+    // الترقيق (موجب) والتضخيم (سالب) بأنصاف درجات، والسرعة كما هي
+    int pitchSemitones = 0;
     bool hasWork() const {
-        return clean != "off" || level || normalize || gainDb != 0 || fadeIn > 0 || fadeOut > 0;
+        return clean != "off" || level || normalize || gainDb != 0 || fadeIn > 0 || fadeOut > 0 || pitchSemitones != 0;
     }
 };
 void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOptions& options,
                  const std::atomic<bool>& cancel, const Progress& progress, const I18n& i18n);
+// عينة للسماع قبل التنفيذ: seconds ثانية من start بالإعدادات نفسها، صوتًا فقط
+// في ملف WAV (output). الظهور التدريجي فيها لو بدأت من أول الملف، والخفوت لا.
+void enhancePreview(const fs::path& path, double start, double seconds, const fs::path& output,
+                    const EnhanceOptions& options, const std::atomic<bool>& cancel, const I18n& i18n);
 
 // بيانات الملف وغلافه (core/tags.py).
 const std::vector<std::string>& tagFields();

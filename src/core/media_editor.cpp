@@ -1389,14 +1389,24 @@ fs::path extractAudio(const fs::path& path, const fs::path& outputBase, const st
     throw Error(i18n.format("editor_err_write", {{"error", lastError}}));
 }
 
-void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOptions& options,
-                 const std::atomic<bool>& cancel, const Progress& progress, const I18n& i18n) {
+namespace {
+
+// التحسين على الملف كله، أو على مقطع منه (range) للعينة: صوتًا فقط بلا فيديو.
+void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOptions& options,
+                  std::optional<std::pair<double, double>> range, const std::atomic<bool>& cancel,
+                  const Progress& progress, const I18n& i18n) {
     if (!options.hasWork()) {
         throw Error(i18n.t("editor_err_nothing_to_enhance"));
     }
     const double total = duration(path, i18n);
     // السلسلة بالترتيب لما اختاره المستخدم، ومحدد في آخرها بعد أي تعلية
     std::vector<std::pair<std::string, std::string>> filters;
+    // طبقة الصوت أولًا: تغيير معدل العينة يرفع الصوت أو يخفضه ويسرّعه أو يبطئه،
+    // ثم يُعاد المعدل، وatempo يعيد السرعة كما كانت
+    std::optional<double> pitchFactor;
+    if (options.pitchSemitones) {
+        pitchFactor = std::pow(2.0, options.pitchSemitones / 12.0);
+    }
     if (options.clean == "clean" || options.clean == "denoise") {
         filters.push_back({"highpass", "f=80:poles=2"});
         filters.push_back({"highpass", "f=80:poles=2"});
@@ -1431,10 +1441,19 @@ void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOpti
         }
         const int channels = audio->codecpar->ch_layout.nb_channels == 1 ? 1 : 2;
         const int rate = audio->codecpar->sample_rate;
+        if (pitchFactor) {
+            char text[64] = {};
+            std::snprintf(text, sizeof(text), "%.6f", 1.0 / *pitchFactor);
+            filters.insert(filters.begin(), {{"asetrate", std::to_string(static_cast<long long>(std::llround(rate * *pitchFactor)))},
+                                             {"aresample", std::to_string(rate)},
+                                             {"atempo", text}});
+        }
         dsp::FilterChain chain(rate, channels, filters);
-        Output out(output, outputFormat(output, source.get()), i18n);
-        AVStream* outVideo = video ? out.copyOf(video) : nullptr;
-        auto encoder = audioEncoderFor(out, output, audio, video != nullptr);
+        // العينة صوت فقط: لا فيديو فيها
+        const AVStream* keepVideo = range ? nullptr : video;
+        Output out(output, range ? std::string("wav") : outputFormat(output, source.get()), i18n);
+        AVStream* outVideo = keepVideo ? out.copyOf(keepVideo) : nullptr;
+        auto encoder = audioEncoderFor(out, output, audio, keepVideo != nullptr);
         out.begin(i18n);
         encoder->prepareInterleaved(rate, channels);
         const AVCodec* codec = avcodec_find_decoder(audio->codecpar->codec_id);
@@ -1465,9 +1484,26 @@ void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOpti
         long long videoOrigin = AV_NOPTS_VALUE;
         AVPacket* packet = av_packet_alloc();
         AVFrame* frame = av_frame_alloc();
-        while (av_read_frame(source.get(), packet) >= 0) {
+        const double origin = streamStart(audio);
+        if (range && range->first > 0) {
+            seekBefore(source.get(), audio, origin, range->first, true);
+        }
+        bool rangeDone = false;
+        // في العينة: ما قبل البداية يُتخطى وما بعد النهاية يوقف القراءة
+        const auto inRange = [&](AVFrame* decoded) {
+            if (!range || decoded->best_effort_timestamp == AV_NOPTS_VALUE) {
+                return true;
+            }
+            const double t = decoded->best_effort_timestamp * av_q2d(audio->time_base) - origin;
+            if (t >= range->second) {
+                rangeDone = true;
+                return false;
+            }
+            return t + static_cast<double>(decoded->nb_samples) / decoded->sample_rate > range->first;
+        };
+        while (!rangeDone && av_read_frame(source.get(), packet) >= 0) {
             checkCancel(cancel);
-            if (video && packet->stream_index == video->index) {
+            if (keepVideo && packet->stream_index == video->index) {
                 if (packet->dts != AV_NOPTS_VALUE) {
                     if (videoOrigin == AV_NOPTS_VALUE) {
                         videoOrigin = packet->dts;
@@ -1483,6 +1519,10 @@ void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOpti
                 }
             } else if (packet->stream_index == audio->index && avcodec_send_packet(decoder, packet) >= 0) {
                 while (avcodec_receive_frame(decoder, frame) >= 0) {
+                    if (!inRange(frame)) {
+                        av_frame_unref(frame);
+                        continue;
+                    }
                     convert(frame);
                     if (progress && total > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
                         progress(std::min(0.99, frame->best_effort_timestamp * av_q2d(audio->time_base) / total));
@@ -1494,7 +1534,9 @@ void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOpti
         }
         avcodec_send_packet(decoder, nullptr);
         while (avcodec_receive_frame(decoder, frame) >= 0) {
-            convert(frame);
+            if (inRange(frame)) {
+                convert(frame);
+            }
             av_frame_unref(frame);
         }
         convert(nullptr);
@@ -1518,6 +1560,29 @@ void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOpti
     if (progress) {
         progress(1.0);
     }
+}
+
+}  // namespace
+
+void enhanceFile(const fs::path& path, const fs::path& output, const EnhanceOptions& options,
+                 const std::atomic<bool>& cancel, const Progress& progress, const I18n& i18n) {
+    enhanceRange(path, output, options, std::nullopt, cancel, progress, i18n);
+}
+
+void enhancePreview(const fs::path& path, double start, double seconds, const fs::path& output,
+                    const EnhanceOptions& options, const std::atomic<bool>& cancel, const I18n& i18n) {
+    EnhanceOptions sample = options;
+    sample.fadeOut = 0;  // الخفوت في آخر الملف لا في العينة
+    if (start > 0.5) {
+        sample.fadeIn = 0;
+    }
+    if (!sample.hasWork()) {
+        sample.fadeIn = 0.001;  // لا تغيير يُسمع في العينة (خفوت النهاية وحده): المقطع كما هو
+    }
+    const double total = duration(path, i18n);
+    const double from = std::clamp(start, 0.0, std::max(0.0, total - 1.0));
+    const double to = std::min(total, from + seconds);
+    enhanceRange(path, output, sample, std::make_pair(from, to), cancel, {}, i18n);
 }
 
 // ===================================================================== البيانات والغلاف
