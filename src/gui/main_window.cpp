@@ -2975,10 +2975,36 @@ void MainWindow::repeatSubtitle() {
 
 namespace {
 constexpr double kSkipMinJump = 0.15;         // SKIP_MIN_JUMP
-constexpr double kFastSilenceEarly = 0.25;    // FAST_SILENCE_EARLY
 constexpr double kSilenceLookahead = 0.3;     // SILENCE_LOOKAHEAD
 constexpr double kSilenceLead = 0.15;         // SILENCE_LEAD
-constexpr double kJumpSilenceFrom = 3.0;      // JUMP_SILENCE_FROM
+
+std::string seconds(double value) {
+    char text[32] = {};
+    std::snprintf(text, sizeof(text), "%.2f", value);
+    return text;
+}
+
+// التخطي بالقفز وحده: المرور السريع المكتوم كان يتأخر VLC في إنهائه فيأكل ما
+// بعد السكتة من الكلام (قيس: مرور نصف ثانية صار ست ثوانٍ). القفز يصل إلى قبيل
+// الكلام بالضبط، وكلفته وقفة قصيرة تُقاس في كل ملف، فلا يُقفز إلا فوق سكتة
+// يوفّر تخطيها أكثر مما تكلّفه القفزة.
+struct SkipTiming {
+    double lead;      // ما يُسمع من أول السكتة قبل القفز
+    double minJump;   // أقل ما يستحق القفز
+    double jumpFrom;  // أقصر سكتة يُقفز فوقها (وتزيد إن كانت القفزة مكلفة)
+};
+SkipTiming skipTiming(const std::string& level) {
+    if (level == "max") {
+        return {0.08, 0.1, 0.3};
+    }
+    if (level == "strong") {
+        return {0.1, 0.12, 0.4};
+    }
+    if (level == "light") {
+        return {kSilenceLead, kSkipMinJump, 1.0};
+    }
+    return {kSilenceLead, kSkipMinJump, 0.6};
+}
 }  // namespace
 
 std::string MainWindow::skipLevelName() const {
@@ -3077,6 +3103,8 @@ void MainWindow::stopSilenceAnalysis() {
     silences_.clear();
     silencesPath_.clear();
     skippedTo_.reset();
+    seekCost_ = 0.35;
+    jumpMillis_ = 0;
 }
 
 void MainWindow::analyzeSilences(const std::string& path) {
@@ -3126,48 +3154,46 @@ void MainWindow::applySilences(const std::string& path, std::vector<ump::analysi
 }
 
 void MainWindow::watchSilenceSkip(double position) {
-    // داخل سكوت طويل يُمر عليه سريعًا مكتومًا، ومؤقت دقيق يعيد السرعة قبيل الكلام.
+    // قبيل كل سكتة يُجدول قفز إلى ما قبل الكلام بهامش keep.
     if (silences_.empty() || loop_ || engine_.inFastSilence()) {
         return;
     }
+    const double speed = std::max(0.5, engine_.rate());
+    // كلفة القفزة الأخيرة: ما مضى من وقت ولم يتقدم فيه التشغيل. موضع VLC يتأخر
+    // قليلًا عن الحقيقة فيبالغ في الكلفة، فيؤخذ أقلها بين الثانية والثلاث
+    if (jumpMillis_) {
+        const long long since = nowMillis() - jumpMillis_;
+        if (since >= 1000) {
+            const double elapsed = since / 1000.0 * speed;
+            jumpStall_ = std::min(jumpStall_, std::clamp(elapsed - (position - jumpTarget_), 0.0, 3.0));
+        }
+        if (since >= 3000) {
+            seekCost_ = 0.6 * seekCost_ + 0.4 * jumpStall_;
+            ump::logging::info("كلفة القفز في هذا الملف: " + seconds(seekCost_));
+            jumpMillis_ = 0;
+        }
+    }
+    const SkipTiming timing = skipTiming(skipLevelName());
+    const double jumpFrom = std::max(timing.jumpFrom, seekCost_ + 0.25);
     for (const auto& [start, end] : silences_) {
         const double target = end - skipKeep_;
-        if (start - kSilenceLookahead <= position && position < target - kSkipMinJump) {
+        if (start - kSilenceLookahead <= position && position < target - timing.minJump) {
             if (skippedTo_ && std::abs(*skippedTo_ - target) < 0.05) {
                 return;
             }
             skippedTo_ = target;
-            const double begin = std::max(position, start + kSilenceLead);
-            if (target - begin < kSkipMinJump) {
-                return;
+            const double begin = std::max(position, start + timing.lead);
+            if (target - begin < std::max(timing.minJump, jumpFrom)) {
+                return;  // قصيرة: القفز فوقها يكلّف أكثر مما يوفّر
             }
             fastSilenceTimer_.Stop();
-            const double speed = std::max(0.5, engine_.rate());
             const double delay = std::max(0.0, (begin - position) / speed);
-            if (target - begin >= kJumpSilenceFrom) {
-                // قفزة واحدة فوق سكوت طويل، عند أوله بالضبط.
-                ump::logging::info("قفز فوق سكوت طويل");
-                fastSilenceTarget_ = target;
-                if (delay <= 0.01) {
-                    engine_.seek(target);
-                } else {
-                    fastSilenceAction_ = FastSilenceAction::Jump;
-                    fastSilenceTimer_.StartOnce(static_cast<int>(delay * 1000));
-                }
-                return;
-            }
-            const double fast =
-                std::max(0.0, (target - begin - kFastSilenceEarly) / ump::Engine::kSilenceRate);
-            if (fast <= 0) {
-                return;
-            }
-            fastSilenceDuration_ = fast;
+            ump::logging::info("قفز فوق سكوت: " + seconds(begin) + " إلى " + seconds(target));
+            fastSilenceTarget_ = target;
             if (delay <= 0.01) {
-                engine_.beginFastSilence();
-                fastSilenceAction_ = FastSilenceAction::End;
-                fastSilenceTimer_.StartOnce(std::max(1, static_cast<int>(fast * 1000)));
+                jumpOverSilence();
             } else {
-                fastSilenceAction_ = FastSilenceAction::Begin;
+                fastSilenceAction_ = FastSilenceAction::Jump;
                 fastSilenceTimer_.StartOnce(static_cast<int>(delay * 1000));
             }
             return;
@@ -3176,6 +3202,13 @@ void MainWindow::watchSilenceSkip(double position) {
             return;
         }
     }
+}
+
+void MainWindow::jumpOverSilence() {
+    engine_.seek(fastSilenceTarget_);
+    jumpMillis_ = nowMillis();
+    jumpTarget_ = fastSilenceTarget_;
+    jumpStall_ = 3.0;
 }
 
 void MainWindow::onFastSilenceTimer() {
@@ -3191,7 +3224,7 @@ void MainWindow::onFastSilenceTimer() {
             break;
         case FastSilenceAction::Jump:
             fastSilenceAction_ = FastSilenceAction::None;
-            engine_.seek(fastSilenceTarget_);
+            jumpOverSilence();
             break;
         case FastSilenceAction::None:
             break;

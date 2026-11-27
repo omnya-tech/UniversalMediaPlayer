@@ -253,6 +253,12 @@ private:
     void analyzeSilences(const std::string& path);
     void applySilences(const std::string& path, std::vector<ump::analysis::Silence> found);
     void watchSilenceSkip(double position);
+    void jumpOverSilence();
+    // كلفة القفز في الملف الحالي بالثواني (تُقاس بعد كل قفزة)
+    double seekCost_ = 0.35;
+    long long jumpMillis_ = 0;
+    double jumpTarget_ = 0;
+    double jumpStall_ = 3.0;
     void onFastSilenceTimer();
     // يؤجّل قفزة تحتاج المدة حتى يجهز الملف؛ true إن أُجّلت.
     bool deferUntilDurationKnown(std::function<void()> action);

@@ -831,7 +831,7 @@
 {"options_shortcuts_reset_one", "إعادة هذا الاختصار إلى الافتراضي", "Reset This Shortcut to Default"},
 {"options_single_key_hint", "أطفئها إن كنت تضغطها بالخطأ. تبقى أوامرها في القوائم، وتعمل اختصاراتها الأخرى.", "Turn them off if you press them by mistake. Their commands stay in the menus, and other shortcuts still work."},
 {"options_single_key_label", "تفعيل الاختصارات ذات الحرف الواحد (M وT وR وE وA وB وS وQ وC وN)", "Enable single-letter shortcuts (M, T, R, E, A, B, S, Q, C, N)"},
-{"options_skip_silence_hint", "يعمل حين تشغّل تخطي السكوت من قائمة «التشغيل» أو باختصاره. وكلما قوي المستوى عدّ وقفات أقصر سكوتًا وقفز فوقها.", "Works when silence skipping is turned on from the Playback menu or its shortcut. The stronger the level, the shorter the pauses it counts as silence and skips."},
+{"options_skip_silence_hint", "يعمل حين تشغّل تخطي السكوت من قائمة «التشغيل» أو باختصاره. وكلما قوي المستوى عدّ وقفات أقصر سكوتًا وقفز فوقها. ويقفز إلى ما قبل الكلام بقليل فلا يقص حرفًا، ولا يقفز فوق وقفة أقصر من أن يوفّر تخطيها وقتًا.", "Works when silence skipping is turned on from the Playback menu or its shortcut. The stronger the level, the shorter the pauses it counts as silence and skips. It jumps to just before the speech so no letter is cut, and skips no pause too short for the jump to save time."},
 {"options_skip_silence_label", "مستوى تخطي السكوت", "Silence skipping level"},
 {"options_skip_silence_light", "خفيف: السكتات الطويلة وحدها (من ثانية ونصف)", "Light: long silences only (from 1.5 seconds)"},
 {"options_skip_silence_max", "أقوى: كل وقفة تقريبًا (من 0.3 ثانية)، والكلام متتابع", "Strongest: almost every pause (from 0.3 seconds), speech runs on"},
