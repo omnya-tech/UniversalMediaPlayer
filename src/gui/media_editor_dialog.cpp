@@ -6,6 +6,8 @@
 #include <wx/filename.h>
 #include <wx/gauge.h>
 #include <wx/notebook.h>
+#include <wx/simplebook.h>
+#include <wx/dirdlg.h>
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +39,10 @@ const std::vector<std::string> kCleanLevels = {"off", "clean", "denoise"};
 const std::vector<int> kGainSteps = {-12, -9, -6, -3, 0, 3, 6, 9, 12};
 const std::vector<int> kFadeSeconds = {0, 1, 2, 3, 5, 10};
 const std::vector<std::string> kChapterModes = {"split", "from_bookmarks"};
+// الترقيق والتضخيم بأنصاف درجات (12 نصف درجة = ديوان)
+const std::vector<int> kPitchSteps = {-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6};
+const std::vector<std::string> kSaveLocations = {"editor", "source", "custom", "ask"};
+constexpr double kPreviewSeconds = 10.0;
 // «سماع ما حول نقطة القص»: ثوانٍ قبلها وبعدها
 constexpr double kAroundSplit = 3.0;
 
@@ -423,7 +429,7 @@ void MediaEditorFrame::silenceChoices(wxWindow* page, wxBoxSizer* sizer, const s
 }
 
 wxPanel* MediaEditorFrame::pageWithDescription(const std::string& description, wxBoxSizer*& sizer) {
-    auto* page = new wxPanel(notebook_);
+    auto* page = new wxPanel(pageParent_);
     sizer = new wxBoxSizer(wxVERTICAL);
     page->SetSizer(sizer);
     auto* text = new wxStaticText(page, wxID_ANY, wxU8(description));
@@ -440,45 +446,88 @@ void MediaEditorFrame::buildUi() {
     auto* panel = new wxPanel(this);
     auto* outer = new wxBoxSizer(wxVERTICAL);
 
-    // طريقة قص الفيديو: الصوت يُقص بدقة دائمًا
-    auto* modeRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* modeCaption = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_video_mode_label")));
-    wxArrayString modes;
-    modes.Add(wxU8(i18n_.t("editor_video_mode_fast")));
-    modes.Add(wxU8(i18n_.t("editor_video_mode_precise")));
-    videoMode_ = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, modes);
-    videoMode_->SetName(wxU8(i18n_.t("editor_video_mode_label")));
-    videoMode_->SetSelection(settings_.flag("editor_video_precise", false) ? 1 : 0);
-    videoMode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
-        settings_.setFlag("editor_video_precise", precise());
-        settings_.save();
-    });
-    modeRow->Add(modeCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-    modeRow->Add(videoMode_, 0, wxALIGN_CENTER_VERTICAL);
-    outer->Add(modeRow, 0, wxLEFT | wxRIGHT | wxTOP, 12);
-
+    // أربعة تبويبات، وفي كل منها قائمة «العملية» تختار صفحتها
     notebook_ = new wxNotebook(panel, wxID_ANY);
     notebook_->SetName(wxU8(i18n_.t("editor_mode_label")));
-    const std::pair<wxPanel* (MediaEditorFrame::*)(), const char*> pages[] = {
-        {&MediaEditorFrame::buildSplitPage, "editor_page_split"},
-        {&MediaEditorFrame::buildSplitManyPage, "editor_page_split_many"},
-        {&MediaEditorFrame::buildSegmentsPage, "editor_page_segments"},
-        {&MediaEditorFrame::buildMergePage, "editor_page_merge"},
-        {&MediaEditorFrame::buildAutoSplitPage, "editor_page_auto_split"},
-        {&MediaEditorFrame::buildSilencePage, "editor_page_silence"},
-        {&MediaEditorFrame::buildTagsPage, "editor_page_tags"},
-        {&MediaEditorFrame::buildEnhancePage, "editor_page_enhance"},
-        {&MediaEditorFrame::buildCutOutPage, "editor_page_cut_out"},
-        {&MediaEditorFrame::buildChaptersPage, "editor_page_chapters"},
-        {&MediaEditorFrame::buildExtractPage, "editor_page_extract"},
+    using Builder = wxPanel* (MediaEditorFrame::*)();
+    const std::map<int, Builder> builders = {
+        {kSplit, &MediaEditorFrame::buildSplitPage},       {kSplitMany, &MediaEditorFrame::buildSplitManyPage},
+        {kSegments, &MediaEditorFrame::buildSegmentsPage}, {kMerge, &MediaEditorFrame::buildMergePage},
+        {kAutoSplit, &MediaEditorFrame::buildAutoSplitPage}, {kSilence, &MediaEditorFrame::buildSilencePage},
+        {kTags, &MediaEditorFrame::buildTagsPage},         {kEnhance, &MediaEditorFrame::buildEnhancePage},
+        {kCutOut, &MediaEditorFrame::buildCutOutPage},     {kChapters, &MediaEditorFrame::buildChaptersPage},
+        {kExtract, &MediaEditorFrame::buildExtractPage},
     };
-    for (const auto& [builder, title] : pages) {
-        notebook_->AddPage((this->*builder)(), wxU8(i18n_.t(title)));
+    tabPages_ = {{kSplit, kSplitMany, kSegments, kAutoSplit, kCutOut}, {kMerge}, {kEnhance, kSilence},
+                 {kTags, kChapters, kExtract}};
+    const char* tabTitles[] = {"editor_tab_cut", "editor_tab_merge", "editor_tab_audio", "editor_tab_file"};
+    for (std::size_t tab = 0; tab < tabPages_.size(); ++tab) {
+        auto* tabPanel = new wxPanel(notebook_);
+        auto* tabSizer = new wxBoxSizer(wxVERTICAL);
+        wxChoice* operations = nullptr;
+        if (tabPages_[tab].size() > 1) {
+            wxArrayString names;
+            for (const int page : tabPages_[tab]) {
+                names.Add(wxU8(pageTitle(page)));
+            }
+            auto* row = new wxBoxSizer(wxHORIZONTAL);
+            auto* caption = new wxStaticText(tabPanel, wxID_ANY, wxU8(i18n_.t("editor_operation_label")));
+            operations = new wxChoice(tabPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, names);
+            operations->SetName(wxU8(i18n_.t("editor_operation_label")));
+            row->Add(caption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            row->Add(operations, 0, wxALIGN_CENTER_VERTICAL);
+            // قائمة العملية أول ما يصل إليه Tab في التبويب
+            tabSizer->Add(row, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+            operations->Bind(wxEVT_CHOICE, [this, tab](wxCommandEvent&) { onOperationChosen(static_cast<int>(tab)); });
+        }
+        if (tab == 0) {
+            // طريقة قص الفيديو تخص القص وحده: الصوت يُقص بدقة دائمًا
+            auto* modeRow = new wxBoxSizer(wxHORIZONTAL);
+            wxArrayString modes;
+            modes.Add(wxU8(i18n_.t("editor_video_mode_fast")));
+            modes.Add(wxU8(i18n_.t("editor_video_mode_precise")));
+            auto* modeCaption = new wxStaticText(tabPanel, wxID_ANY, wxU8(i18n_.t("editor_video_mode_label")));
+            videoMode_ = new wxChoice(tabPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, modes);
+            videoMode_->SetName(wxU8(i18n_.t("editor_video_mode_label")));
+            videoMode_->SetSelection(settings_.flag("editor_video_precise", false) ? 1 : 0);
+            videoMode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+                settings_.setFlag("editor_video_precise", precise());
+                settings_.save();
+            });
+            modeRow->Add(modeCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            modeRow->Add(videoMode_, 0, wxALIGN_CENTER_VERTICAL);
+            tabSizer->Add(modeRow, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+        }
+        auto* book = new wxSimplebook(tabPanel, wxID_ANY);
+        pageParent_ = book;
+        for (const int page : tabPages_[tab]) {
+            book->AddPage((this->*builders.at(page))(), wxU8(pageTitle(page)));
+        }
+        tabSizer->Add(book, 1, wxEXPAND | wxALL, 4);
+        tabPanel->SetSizer(tabSizer);
+        notebook_->AddPage(tabPanel, wxU8(i18n_.t(tabTitles[tab])));
+        books_.push_back(book);
+        operationChoices_.push_back(operations);
+        // آخر عملية اختارها المستخدم في هذا التبويب
+        const int last = static_cast<int>(settings_.number(("editor_last_operation_" + std::to_string(tab)).c_str(), 0));
+        if (last > 0 && last < static_cast<int>(tabPages_[tab].size())) {
+            book->SetSelection(static_cast<size_t>(last));
+        }
+        if (operations) {
+            operations->SetSelection(static_cast<int>(book->GetSelection()));
+        }
     }
+    pageParent_ = nullptr;
+    notebook_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
+        updateRunLabel();
+        event.Skip();
+    });
     singleFiles_ = {{kSplit, &splitFile_},     {kSegments, &segmentsFile_}, {kAutoSplit, &autoFile_},
                     {kSilence, &silenceFile_}, {kTags, &tagsFile_},         {kEnhance, &enhanceFile_},
                     {kCutOut, &cutOutFile_},   {kChapters, &chaptersFile_}, {kExtract, &extractFile_}};
     outer->Add(notebook_, 1, wxEXPAND | wxALL, 8);
+    auto* marksHint = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_marks_hint")));
+    outer->Add(marksHint, 0, wxLEFT | wxRIGHT, 12);
 
     // صف التشغيل من اليسار لليمين حتى في العربية: الاتجاه للزمن لا للقراءة
     outer->Add(new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_player_label"))), 0, wxLEFT | wxRIGHT, 12);
@@ -526,34 +575,56 @@ void MediaEditorFrame::buildUi() {
     }
     outer->Add(actionRow, 0, wxALIGN_RIGHT | wxALL, 12);
 
-    // الخانة في سطر وحدها والزران تحتها
-    hotkeysCheckbox_ = new wxCheckBox(panel, wxID_ANY,
-                                      wxU8(i18n_.format("editor_hotkeys_checkbox", {{"keys", hotkeyText("toggle")}})));
-    hotkeysCheckbox_->SetValue(settings_.flag("enable_editor_hotkeys", true));
-    hotkeysCheckbox_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        if (hooks_.onHotkeysToggled) {
-            hooks_.onHotkeysToggled(hotkeysCheckbox_->GetValue());
+    // مكان الحفظ لكل العمليات
+    auto* saveRow = new wxBoxSizer(wxHORIZONTAL);
+    wxArrayString locations;
+    for (const auto& location : kSaveLocations) {
+        locations.Add(wxU8(i18n_.t("editor_save_" + location)));
+    }
+    auto* saveCaption = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_save_location_label")));
+    saveLocation_ = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, locations);
+    saveLocation_->SetName(wxU8(i18n_.t("editor_save_location_label")));
+    const auto savedLocation = std::find(kSaveLocations.begin(), kSaveLocations.end(),
+                                         settings_.text("editor_save_location", "editor"));
+    saveLocation_->SetSelection(savedLocation == kSaveLocations.end() ? 0
+                                                                      : static_cast<int>(savedLocation - kSaveLocations.begin()));
+    saveLocation_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.setText("editor_save_location", saveLocation());
+        settings_.save();
+        refreshSaveLocation();
+        if (saveLocation() == "custom" && settings_.text("editor_save_folder", "").empty()) {
+            saveBrowse_->SetFocus();
         }
     });
-    outer->Add(hotkeysCheckbox_, 0, wxLEFT | wxRIGHT, 12);
-    auto* hotkeysRow = new wxBoxSizer(wxHORIZONTAL);
-    auto* helpButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("editor_hotkeys_list_button")));
-    helpButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        wxMessageBox(wxU8(ump::editor_hotkeys::helpText(i18n_, ump::editor_hotkeys::current(settings_))),
-                     wxU8(i18n_.t("editor_hotkeys_list_button")), wxICON_INFORMATION, this);
+    saveBrowse_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("editor_save_browse")));
+    saveBrowse_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        wxDirDialog dialog(this, wxU8(i18n_.t("editor_save_ask_title")), wxU8(settings_.text("editor_save_folder", "")),
+                           wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dialog.ShowModal() != wxID_OK) {
+            return;
+        }
+        settings_.setText("editor_save_folder", toU8(dialog.GetPath()));
+        settings_.save();
+        refreshSaveLocation();
+        announce(i18n_.format("editor_save_folder_set", {{"folder", toU8(dialog.GetPath())}}));
     });
-    hotkeysRow->Add(helpButton, 0, wxALIGN_CENTER_VERTICAL);
-    if (hooks_.openSettings) {
-        auto* settingsButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("editor_settings_button")));
-        settingsButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { hooks_.openSettings(); });
-        hotkeysRow->Add(settingsButton, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
-    }
-    outer->Add(hotkeysRow, 0, wxALL, 12);
+    saveRow->Add(saveCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    saveRow->Add(saveLocation_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    saveRow->Add(saveBrowse_, 0, wxALIGN_CENTER_VERTICAL);
+    outer->Add(saveRow, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+    refreshSaveLocation();
+
+    // الاختصارات الشبحية في زر واحد: تفعيلها وقائمتها وتغييرها
+    hotkeysEnabled_ = settings_.flag("enable_editor_hotkeys", true);
+    auto* ghostButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("editor_ghost_button")));
+    ghostButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { showGhostShortcuts(); });
+    outer->Add(ghostButton, 0, wxALL, 12);
 
     panel->SetSizer(outer);
     auto* frameSizer = new wxBoxSizer(wxVERTICAL);
     frameSizer->Add(panel, 1, wxEXPAND);
     SetSizer(frameSizer);
+    updateRunLabel();
 }
 
 // ---------------------------------------------------------------- الصفحات
@@ -690,6 +761,19 @@ wxPanel* MediaEditorFrame::buildEnhancePage() {
     }
     enhanceFadeIn_ = choiceRow(page, sizer, "editor_enhance_fade_in_label", fades, 0);
     enhanceFadeOut_ = choiceRow(page, sizer, "editor_enhance_fade_out_label", fades, 0);
+    std::vector<std::string> pitches;
+    for (const int step : kPitchSteps) {
+        pitches.push_back(step == 0 ? i18n_.t("editor_pitch_none")
+                                    : i18n_.format(step > 0 ? "editor_pitch_up" : "editor_pitch_down",
+                                                   {{"count", std::to_string(std::abs(step))}}));
+    }
+    enhancePitch_ = choiceRow(page, sizer, "editor_pitch_label", pitches, 6);
+    auto* previewHint = new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_preview_hint")));
+    previewHint->Wrap(560);
+    sizer->Add(previewHint, 0, wxLEFT | wxRIGHT | wxTOP, 12);
+    auto* preview = new wxButton(page, wxID_ANY, wxU8(i18n_.t("editor_preview_button")));
+    preview->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { playPreview(); });
+    sizer->Add(preview, 0, wxLEFT | wxRIGHT | wxTOP, 12);
     return page;
 }
 
@@ -712,6 +796,10 @@ wxPanel* MediaEditorFrame::buildChaptersPage() {
         modes.push_back(i18n_.t("editor_chapters_mode_" + mode));
     }
     chaptersMode_ = choiceRow(page, sizer, "editor_chapters_mode_label", modes, 0);
+    chaptersMode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
+        updateRunLabel();
+        event.Skip();
+    });
     sizer->Add(new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_chapters_info_label"))), 0,
                wxLEFT | wxRIGHT | wxTOP, 12);
     chaptersInfo_ = new wxTextCtrl(page, wxID_ANY, wxString(), wxDefaultPosition, wxDefaultSize, wxTE_READONLY);
@@ -864,6 +952,284 @@ void MediaEditorFrame::refreshCoverStatus() {
 
 // ---------------------------------------------------------------- أدوات مشتركة
 
+// ---------------------------------------------------------------- التبويبات والعمليات
+
+std::string MediaEditorFrame::pageTitle(int page) const {
+    static const std::map<int, const char*> keys = {
+        {kSplit, "editor_page_split"},         {kSplitMany, "editor_page_split_many"}, {kSegments, "editor_page_segments"},
+        {kMerge, "editor_page_merge"},         {kAutoSplit, "editor_page_auto_split"}, {kSilence, "editor_page_silence"},
+        {kTags, "editor_page_tags"},           {kEnhance, "editor_op_enhance"},        {kCutOut, "editor_page_cut_out"},
+        {kChapters, "editor_page_chapters"},   {kExtract, "editor_page_extract"},
+    };
+    return i18n_.t(keys.at(page));
+}
+
+int MediaEditorFrame::currentPage() const {
+    const int tab = notebook_ ? notebook_->GetSelection() : 0;
+    if (tab < 0 || tab >= static_cast<int>(books_.size())) {
+        return kSplit;
+    }
+    const int index = books_[static_cast<std::size_t>(tab)]->GetSelection();
+    const auto& pages = tabPages_[static_cast<std::size_t>(tab)];
+    return pages[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(pages.size()) - 1))];
+}
+
+void MediaEditorFrame::selectPage(int page) {
+    for (std::size_t tab = 0; tab < tabPages_.size(); ++tab) {
+        const auto& pages = tabPages_[tab];
+        const auto found = std::find(pages.begin(), pages.end(), page);
+        if (found == pages.end()) {
+            continue;
+        }
+        const auto index = static_cast<size_t>(found - pages.begin());
+        if (static_cast<size_t>(notebook_->GetSelection()) != tab) {
+            notebook_->SetSelection(tab);
+        }
+        books_[tab]->SetSelection(index);
+        if (operationChoices_[tab]) {
+            operationChoices_[tab]->SetSelection(static_cast<int>(index));
+        }
+        updateRunLabel();
+        return;
+    }
+}
+
+void MediaEditorFrame::onOperationChosen(int tab) {
+    const int index = operationChoices_[static_cast<std::size_t>(tab)]->GetSelection();
+    if (index < 0) {
+        return;
+    }
+    books_[static_cast<std::size_t>(tab)]->SetSelection(static_cast<size_t>(index));
+    settings_.setNumber(("editor_last_operation_" + std::to_string(tab)).c_str(), index);
+    settings_.save();
+    updateRunLabel();
+}
+
+void MediaEditorFrame::updateRunLabel() {
+    // زر التنفيذ باسم العملية: «قص الملف»، «دمج الملفات»...
+    static const std::map<int, const char*> keys = {
+        {kSplit, "editor_run_split"},     {kSplitMany, "editor_run_split_many"}, {kSegments, "editor_run_segments"},
+        {kMerge, "editor_run_merge"},     {kAutoSplit, "editor_run_auto_split"}, {kSilence, "editor_run_silence"},
+        {kTags, "editor_run_tags"},       {kEnhance, "editor_run_enhance"},      {kCutOut, "editor_run_cut_out"},
+        {kExtract, "editor_run_extract"},
+    };
+    if (!startButton_) {
+        return;
+    }
+    const int page = currentPage();
+    std::string action;
+    if (page == kChapters) {
+        const bool split = !chaptersMode_ || chaptersMode_->GetSelection() <= 0;
+        action = i18n_.t(split ? "editor_run_chapters_split" : "editor_run_chapters_marks");
+    } else {
+        action = i18n_.t(keys.at(page));
+    }
+    const wxString label = wxU8(i18n_.format("editor_run_with_key", {{"action", action}}));
+    if (startButton_->GetLabel() != label) {
+        startButton_->SetLabel(label);
+        startButton_->GetParent()->Layout();
+    }
+}
+
+// ---------------------------------------------------------------- [ و]
+
+std::optional<double> MediaEditorFrame::markPosition() {
+    // موضع مشغّل المحرر في ملف الصفحة نفسه
+    const std::string path = pageFile();
+    const auto position = player_->position();
+    if (path.empty() || !position || !sameFile(player_->currentPath(), path)) {
+        announce(i18n_.t("editor_mark_no_position"));
+        return std::nullopt;
+    }
+    return position;
+}
+
+void MediaEditorFrame::setMark(TimeField& field, double seconds) {
+    const std::string time = ump::time_input::formatPrecise(seconds);
+    field.text->SetValue(wxU8(time));
+    announce(i18n_.format("editor_mark_set", {{"field", field.label}, {"time", time}}));
+}
+
+void MediaEditorFrame::markStart() {
+    const int page = currentPage();
+    TimeField* field = page == kSplit       ? &splitTime_
+                       : page == kSplitMany ? &splitManyTime_
+                       : page == kSegments  ? &segmentStart_
+                       : page == kCutOut    ? &cutOutStart_
+                                            : nullptr;
+    if (!field) {
+        announce(i18n_.t("editor_mark_none"));
+        return;
+    }
+    if (const auto position = markPosition()) {
+        setMark(*field, *position);
+        if (page == kSegments) {
+            segmentEnd_.clear();
+        }
+    }
+}
+
+void MediaEditorFrame::markEnd() {
+    const int page = currentPage();
+    if (page == kSplit || page == kSplitMany) {
+        announce(i18n_.format("editor_mark_single", {{"key", "["}}));
+        return;
+    }
+    if (page != kSegments && page != kCutOut) {
+        announce(i18n_.t("editor_mark_none"));
+        return;
+    }
+    TimeField& start = page == kSegments ? segmentStart_ : cutOutStart_;
+    TimeField& end = page == kSegments ? segmentEnd_ : cutOutEnd_;
+    if (start.text->GetValue().Strip(wxString::both).empty()) {
+        announce(i18n_.format("editor_mark_need_start", {{"key", "["}}));
+        return;
+    }
+    const auto position = markPosition();
+    if (!position) {
+        return;
+    }
+    const auto from = ump::time_input::parse(toU8(start.text->GetValue()));
+    if (from && *position <= *from) {
+        announce(i18n_.t(page == kSegments ? "editor_err_segment" : "editor_err_order"));
+        return;
+    }
+    if (page == kSegments) {
+        // النهاية تضيف المقطع: «أُضيف المقطع 3: من ... إلى ...»
+        end.text->SetValue(wxU8(ump::time_input::formatPrecise(*position)));
+        addSegment(false);
+    } else {
+        setMark(end, *position);
+    }
+}
+
+// ---------------------------------------------------------------- العينة
+
+ump::editor::EnhanceOptions MediaEditorFrame::enhanceOptions() const {
+    ump::editor::EnhanceOptions options;
+    options.clean = kCleanLevels[static_cast<std::size_t>(std::max(0, enhanceClean_->GetSelection()))];
+    options.level = enhanceLevel_->GetValue();
+    options.normalize = enhanceNormalize_->GetValue();
+    options.gainDb = kGainSteps[static_cast<std::size_t>(std::max(0, enhanceGain_->GetSelection()))];
+    options.fadeIn = kFadeSeconds[static_cast<std::size_t>(std::max(0, enhanceFadeIn_->GetSelection()))];
+    options.fadeOut = kFadeSeconds[static_cast<std::size_t>(std::max(0, enhanceFadeOut_->GetSelection()))];
+    options.pitchSemitones = kPitchSteps[static_cast<std::size_t>(std::max(0, enhancePitch_->GetSelection()))];
+    return options;
+}
+
+std::string MediaEditorFrame::enhanceSignature() const {
+    // العينة صالحة للتنفيذ ما دام الملف والإعدادات كما سُمعت
+    const auto o = enhanceOptions();
+    return enhanceFile_.path + "|" + o.clean + "|" + std::to_string(o.level) + std::to_string(o.normalize) + "|" +
+           std::to_string(o.gainDb) + "|" + std::to_string(o.fadeIn) + "|" + std::to_string(o.fadeOut) + "|" +
+           std::to_string(o.pitchSemitones);
+}
+
+void MediaEditorFrame::playPreview() {
+    const std::string path = enhanceFile_.path;
+    if (path.empty()) {
+        showError(i18n_.t("editor_err_choose_file"));
+        return;
+    }
+    const auto options = enhanceOptions();
+    if (!options.hasWork()) {
+        showError(i18n_.t("editor_err_nothing_to_enhance"));
+        return;
+    }
+    if (previewBusy_ || working_) {
+        return;
+    }
+    // من موضع المشغّل لو يسمع الملف نفسه، وإلا من أوله
+    double from = 0;
+    if (sameFile(player_->currentPath(), path)) {
+        from = player_->position().value_or(0.0);
+    }
+    previewBusy_ = true;
+    announce(i18n_.t("editor_preview_making"));
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    const fs::path output = fs::path(temp) / L"omnya_editor_sample.wav";
+    const std::string signature = enhanceSignature();
+    std::weak_ptr<bool> alive = alive_;
+    std::thread([this, alive, path, from, output, options, signature] {
+        std::string error;
+        std::atomic<bool> never{false};
+        try {
+            // المشغّل قد يقفل العينة السابقة: تُحذف أولًا
+            std::error_code ignored;
+            fs::remove(output, ignored);
+            ump::editor::enhancePreview(ump::paths::pathFromUtf8(path), from, kPreviewSeconds, output, options, never, i18n_);
+        } catch (const std::exception& failure) {
+            error = failure.what();
+        }
+        wxTheApp->CallAfter([this, alive, output, from, signature, error] {
+            if (auto flag = alive.lock(); !flag || !*flag) {
+                return;
+            }
+            previewBusy_ = false;
+            if (!error.empty()) {
+                showError(i18n_.format("editor_preview_failed", {{"error", error}}));
+                return;
+            }
+            previewSignature_ = signature;
+            player_->open(ump::paths::pathToUtf8(output));
+            announce(i18n_.format("editor_preview_playing", {{"time", ump::time_input::formatPrecise(from)}}));
+        });
+    }).detach();
+}
+
+// ---------------------------------------------------------------- مكان الحفظ والاختصارات الشبحية
+
+std::string MediaEditorFrame::saveLocation() const {
+    const int index = saveLocation_ ? saveLocation_->GetSelection() : 0;
+    return kSaveLocations[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(kSaveLocations.size()) - 1))];
+}
+
+void MediaEditorFrame::refreshSaveLocation() {
+    // زر اختيار المجلد لـ «مجلد أختاره» وحده، وتلميحه المجلد المختار
+    const bool custom = saveLocation() == "custom";
+    saveBrowse_->Enable(custom);
+    const std::string folder = settings_.text("editor_save_folder", "");
+    saveLocation_->SetToolTip(custom && !folder.empty() ? wxU8(folder) : wxString());
+}
+
+void MediaEditorFrame::showGhostShortcuts() {
+    wxDialog dialog(this, wxID_ANY, wxU8(i18n_.t("options_editor_hotkeys_section")), wxDefaultPosition, wxDefaultSize,
+                    wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    hotkeysCheckbox_ = new wxCheckBox(&dialog, wxID_ANY,
+                                      wxU8(i18n_.format("editor_hotkeys_checkbox", {{"keys", hotkeyText("toggle")}})));
+    hotkeysCheckbox_->SetValue(hotkeysEnabled_);
+    hotkeysCheckbox_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        if (hooks_.onHotkeysToggled) {
+            hooks_.onHotkeysToggled(hotkeysCheckbox_->GetValue());
+        }
+    });
+    sizer->Add(hotkeysCheckbox_, 0, wxALL, 12);
+    sizer->Add(new wxStaticText(&dialog, wxID_ANY, wxU8(i18n_.t("editor_ghost_list_label"))), 0, wxLEFT | wxRIGHT, 12);
+    auto* list = new wxTextCtrl(&dialog, wxID_ANY,
+                                wxU8(ump::editor_hotkeys::helpText(i18n_, ump::editor_hotkeys::current(settings_))),
+                                wxDefaultPosition, FromDIP(wxSize(520, 240)), wxTE_MULTILINE | wxTE_READONLY);
+    list->SetName(wxU8(i18n_.t("editor_ghost_list_label")));
+    sizer->Add(list, 1, wxEXPAND | wxALL, 12);
+    auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+    if (hooks_.openSettings) {
+        auto* change = new wxButton(&dialog, wxID_ANY, wxU8(i18n_.t("editor_ghost_change")));
+        change->Bind(wxEVT_BUTTON, [this, &dialog](wxCommandEvent&) {
+            dialog.EndModal(wxID_CANCEL);
+            CallAfter([this] { hooks_.openSettings(); });
+        });
+        buttons->Add(change, 0, wxRIGHT, 8);
+    }
+    buttons->Add(new wxButton(&dialog, wxID_CANCEL, wxU8(i18n_.t("btn_close"))));
+    sizer->Add(buttons, 0, wxALIGN_RIGHT | wxALL, 12);
+    dialog.SetSizerAndFit(sizer);
+    dialog.CentreOnParent();
+    hotkeysCheckbox_->SetFocus();
+    dialog.ShowModal();
+    hotkeysCheckbox_ = nullptr;
+}
+
 bool MediaEditorFrame::sameFile(const std::string& a, const std::string& b) const {
     return !a.empty() && !b.empty() && wxU8(a).CmpNoCase(wxU8(b)) == 0;
 }
@@ -879,7 +1245,7 @@ std::optional<double> MediaEditorFrame::playerPosition() {
     if (path.empty() || !position) {
         return std::nullopt;
     }
-    const int page = notebook_->GetSelection();
+    const int page = currentPage();
     const std::string* expected = page == kSplit ? &splitFile_.path : page == kSegments ? &segmentsFile_.path : nullptr;
     if (expected && !expected->empty() && !sameFile(*expected, path)) {
         return std::nullopt;
@@ -999,7 +1365,7 @@ void MediaEditorFrame::loadFile(const std::string& path) {
 // ---------------------------------------------------------------- الاستماع
 
 std::string MediaEditorFrame::pageFile() {
-    const int page = notebook_->GetSelection();
+    const int page = currentPage();
     const auto found = singleFiles_.find(page);
     if (found != singleFiles_.end()) {
         return found->second->path;
@@ -1103,7 +1469,7 @@ void MediaEditorFrame::playerGotoField() {
 }
 
 std::optional<std::pair<double, double>> MediaEditorFrame::listenRange() {
-    const int page = notebook_->GetSelection();
+    const int page = currentPage();
     if (page == kSplit) {
         if (splitTime_.text->GetValue().Strip(wxString::both).empty()) {
             showError(i18n_.format("editor_err_time", {{"field", splitTime_.label}}));
@@ -1172,8 +1538,28 @@ void MediaEditorFrame::onPlayerKey(wxKeyEvent& event) {
     const bool ctrl = event.ControlDown();
     const bool alt = event.AltDown();
     const bool shift = event.ShiftDown();
+    const int raw = static_cast<int>(event.GetRawKeyCode());
     if (key == WXK_ESCAPE && !ctrl && !alt && !shift) {
         Close();
+    } else if (ctrl && !alt && !shift && (key == WXK_RETURN || key == WXK_NUMPAD_ENTER)) {
+        start();
+    } else if (ctrl && !alt && !shift && key >= '1' && key <= '4') {
+        notebook_->SetSelection(static_cast<size_t>(key - '1'));
+        notebook_->SetFocus();
+    } else if (!ctrl && !alt && !shift && (raw == VK_OEM_4 || raw == VK_OEM_6)) {
+        // [ و] (ج ود في الكيبورد العربي): في خانة تُكتب فيها الحروف يُكتب الحرف
+        auto* text = dynamic_cast<wxTextCtrl*>(wxWindow::FindFocus());
+        const bool timeField = std::any_of(timeFields_.begin(), timeFields_.end(),
+                                           [&](const TimeField* field) { return field->text == text; });
+        if (text && text->IsEditable() && !timeField) {
+            event.Skip();
+        } else if (raw == VK_OEM_4) {
+            markStart();
+        } else {
+            markEnd();
+        }
+    } else if (ctrl && !alt && !shift && key == 'L' && currentPage() == kEnhance) {
+        playPreview();
     } else if (ctrl && !alt && !shift && key == 'P') {
         playerToggle();
     } else if (ctrl && !alt && !shift && key == 'G') {
@@ -1216,7 +1602,7 @@ void MediaEditorFrame::clearSegments() {
     }
 }
 
-void MediaEditorFrame::addSegment() {
+void MediaEditorFrame::addSegment(bool refocus) {
     if (segmentsFile_.path.empty()) {
         showError(i18n_.t("editor_err_choose_file"));
         return;
@@ -1241,7 +1627,9 @@ void MediaEditorFrame::addSegment() {
     announce(i18n_.format("editor_segment_added", {{"count", std::to_string(segments_.size())},
                                                    {"start", ump::time_input::formatPrecise(*start)},
                                                    {"end", ump::time_input::formatPrecise(*end)}}));
-    segmentStart_.text->SetFocus();
+    if (refocus) {
+        segmentStart_.text->SetFocus();
+    }
 }
 
 void MediaEditorFrame::removeSegment() {
@@ -1268,10 +1656,25 @@ void MediaEditorFrame::moveSegment(int step) {
 
 // ---------------------------------------------------------------- التنفيذ
 
-std::optional<fs::path> MediaEditorFrame::outputFolderFor(const std::string& path) {
-    // مجلد محرر الوسائط: «صوت» أو «فيديو» حسب الملف
+std::optional<fs::path> MediaEditorFrame::outputFolderFor(const std::string& path, bool audioResult) {
+    // ما اختاره المستخدم في «مكان الحفظ»، وإلا مجلد محرر الوسائط
+    const std::string location = saveLocation();
+    std::error_code exists;
+    if (location == "ask" && askedFolder_) {
+        return askedFolder_;
+    }
+    if (location == "source") {
+        return ump::paths::pathFromUtf8(path).parent_path();
+    }
+    if (location == "custom") {
+        const fs::path folder = ump::paths::pathFromUtf8(settings_.text("editor_save_folder", ""));
+        if (!folder.empty() && fs::is_directory(folder, exists)) {
+            return folder;
+        }
+    }
+    // مجلد محرر الوسائط: «صوت» أو «فيديو» حسب الناتج
     try {
-        const bool video = ump::editor::hasVideo(ump::paths::pathFromUtf8(path), i18n_);
+        const bool video = !audioResult && ump::editor::hasVideo(ump::paths::pathFromUtf8(path), i18n_);
         fs::path folder = ump::defaultOutputFolder(settings_, video ? "editor_video" : "editor_audio");
         std::error_code error;
         fs::create_directories(folder, error);
@@ -1295,7 +1698,7 @@ void MediaEditorFrame::addNote(const std::string& note) {
 
 std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::collectJobs() {
     const auto& i18n = i18n_;
-    const int page = notebook_->GetSelection();
+    const int page = currentPage();
     const bool exact = precise();
 
     if (page == kSplit) {
@@ -1359,10 +1762,7 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::collect
             return std::nullopt;
         }
         const auto [base, ext] = outputBase(path);
-        const auto output = askSavePath(uniquePath(base + " - " + i18n.t("editor_segments_name") + ext));
-        if (!output) {
-            return std::nullopt;
-        }
+        const std::optional<std::string> output = uniquePath(base + " - " + i18n.t("editor_segments_name") + ext);
         const auto segments = segments_;
         const std::string target = *output;
         return std::vector<NamedJob>{
@@ -1370,6 +1770,7 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::collect
                                                                      const std::function<void(double)>& progress) {
                  ump::editor::extractSegments(ump::paths::pathFromUtf8(path), segments, ump::paths::pathFromUtf8(target),
                                               cancel, progress, i18n_, exact);
+                 addNote(i18n_.format("editor_extract_done", {{"name", baseName(target)}}));
              }}};
     }
 
@@ -1398,10 +1799,7 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::collect
         return std::nullopt;
     }
     const auto [base, ext] = outputBase(paths.front());
-    const auto output = askSavePath(uniquePath(base + " - " + i18n.t("editor_merged_name") + ext));
-    if (!output) {
-        return std::nullopt;
-    }
+    const std::optional<std::string> output = uniquePath(base + " - " + i18n.t("editor_merged_name") + ext);
     for (const auto& path : paths) {
         if (sameFile(path, *output)) {
             showError(i18n.t("editor_err_overwrite_source"));
@@ -1413,6 +1811,7 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::collect
         {baseName(target), [this, paths, target](const std::atomic<bool>& cancel,
                                                  const std::function<void(double)>& progress) {
              ump::editor::mergeFiles(toPaths(paths), ump::paths::pathFromUtf8(target), cancel, progress, i18n_);
+             addNote(i18n_.format("editor_extract_done", {{"name", baseName(target)}}));
          }}};
 }
 
@@ -1529,15 +1928,14 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::enhance
         showError(i18n_.t("editor_err_choose_file"));
         return std::nullopt;
     }
-    ump::editor::EnhanceOptions options;
-    options.clean = kCleanLevels[static_cast<std::size_t>(enhanceClean_->GetSelection())];
-    options.level = enhanceLevel_->GetValue();
-    options.normalize = enhanceNormalize_->GetValue();
-    options.gainDb = kGainSteps[static_cast<std::size_t>(enhanceGain_->GetSelection())];
-    options.fadeIn = kFadeSeconds[static_cast<std::size_t>(enhanceFadeIn_->GetSelection())];
-    options.fadeOut = kFadeSeconds[static_cast<std::size_t>(enhanceFadeOut_->GetSelection())];
+    const ump::editor::EnhanceOptions options = enhanceOptions();
     if (!options.hasWork()) {
         showError(i18n_.t("editor_err_nothing_to_enhance"));
+        return std::nullopt;
+    }
+    if (previewSignature_ != enhanceSignature()) {
+        announce(i18n_.t("editor_preview_first"));
+        playPreview();
         return std::nullopt;
     }
     const auto [base, ext] = outputBase(path);
@@ -1639,12 +2037,7 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::extract
         showError(i18n_.t("editor_err_not_video"));
         return std::nullopt;
     }
-    fs::path folder = ump::defaultOutputFolder(settings_, "editor_audio");
-    std::error_code error;
-    fs::create_directories(folder, error);
-    if (error) {
-        folder = ump::paths::pathFromUtf8(path).parent_path();
-    }
+    fs::path folder = outputFolderFor(path, true).value_or(ump::paths::pathFromUtf8(path).parent_path());
     const std::string stem = ump::paths::pathToUtf8(ump::paths::pathFromUtf8(path).stem());
     const std::string base = ump::paths::pathToUtf8(folder / ump::paths::pathFromUtf8(stem + " - " + i18n_.t("editor_extract_name")));
     std::string candidate = base;
@@ -1667,8 +2060,28 @@ std::optional<std::vector<MediaEditorFrame::NamedJob>> MediaEditorFrame::extract
 }
 
 void MediaEditorFrame::start() {
-    if (working_) {
+    if (working_ || previewBusy_) {
         return;
+    }
+    const int page = currentPage();
+    askedFolder_.reset();
+    // العينة أولًا في التحسين: لا يُسأل عن مكان الحفظ لعينة
+    const bool needsPreview = page == kEnhance && previewSignature_ != enhanceSignature();
+    if (saveLocation() == "ask" && page != kTags && !needsPreview) {
+        const std::string file = pageFile();
+        wxDirDialog dialog(this, wxU8(i18n_.t("editor_save_ask_title")),
+                           file.empty() ? wxString() : wxU8(ump::paths::pathToUtf8(ump::paths::pathFromUtf8(file).parent_path())),
+                           wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
+        if (dialog.ShowModal() != wxID_OK) {
+            return;
+        }
+        askedFolder_ = ump::paths::pathFromUtf8(toU8(dialog.GetPath()));
+    }
+    savedFolder_.clear();
+    if (page != kTags && !pageFile().empty()) {
+        if (const auto folder = outputFolderFor(pageFile(), page == kExtract)) {
+            savedFolder_ = ump::paths::pathToUtf8(*folder);
+        }
     }
     auto jobs = collectJobs();
     if (!jobs || jobs->empty()) {
@@ -1776,6 +2189,9 @@ void MediaEditorFrame::allDone(int succeeded, int failed, bool cancelled, std::v
         for (const auto& note : notes_) {
             message += " " + note;
         }
+        if (succeeded && !savedFolder_.empty()) {
+            message += " " + i18n_.format("editor_saved_in", {{"folder", savedFolder_}});
+        }
     }
     progressLabel_->SetLabel(wxU8(message));
     announce(message);
@@ -1821,9 +2237,12 @@ void MediaEditorFrame::destroyForExit() {
 }
 
 void MediaEditorFrame::setHotkeysCheckbox(bool enabled) {
-    hotkeysCheckbox_->SetValue(enabled);
-    // الاختصار نفسه قد يكون تغيّر من الخيارات
-    hotkeysCheckbox_->SetLabel(wxU8(i18n_.format("editor_hotkeys_checkbox", {{"keys", hotkeyText("toggle")}})));
+    hotkeysEnabled_ = enabled;
+    if (hotkeysCheckbox_) {
+        hotkeysCheckbox_->SetValue(enabled);
+        // الاختصار نفسه قد يكون تغيّر من الخيارات
+        hotkeysCheckbox_->SetLabel(wxU8(i18n_.format("editor_hotkeys_checkbox", {{"keys", hotkeyText("toggle")}})));
+    }
 }
 
 void MediaEditorFrame::applySettings() { videoMode_->SetSelection(settings_.flag("editor_video_precise", false) ? 1 : 0); }
@@ -1836,12 +2255,12 @@ std::string MediaEditorFrame::ghostSetSplit(const std::string& path, double seco
     }
     const std::string value = ump::time_input::formatPrecise(seconds);
     splitTime_.text->SetValue(wxU8(value));
-    notebook_->SetSelection(kSplit);
+    selectPage(kSplit);
     return i18n_.format("ghost_split_set", {{"time", value}, {"name", baseName(path)}, {"keys", hotkeyText("run")}});
 }
 
 std::string MediaEditorFrame::ghostSegmentsFile(const std::string& path) {
-    notebook_->SetSelection(kSegments);
+    selectPage(kSegments);
     if (sameFile(segmentsFile_.path, path)) {
         return {};
     }
@@ -1879,7 +2298,7 @@ std::string MediaEditorFrame::ghostSegmentEnd(const std::string& path, double se
 }
 
 std::string MediaEditorFrame::ghostUndoSegment() {
-    notebook_->SetSelection(kSegments);
+    selectPage(kSegments);
     if (pendingStart_) {
         pendingStart_.reset();
         segmentStart_.clear();
@@ -1899,7 +2318,7 @@ std::string MediaEditorFrame::ghostUndoSegment() {
 
 std::string MediaEditorFrame::ghostAddToList(int page, const std::string& path) {
     FileList& target = page == kMerge ? mergeList_ : splitManyList_;
-    notebook_->SetSelection(page);
+    selectPage(page);
     const std::string name = baseName(path);
     if (!target.add({path})) {
         return i18n_.format("ghost_already_in_list", {{"name", name}});
@@ -1910,7 +2329,7 @@ std::string MediaEditorFrame::ghostAddToList(int page, const std::string& path) 
 }
 
 std::string MediaEditorFrame::ghostStatus() {
-    const int page = notebook_->GetSelection();
+    const int page = currentPage();
     const std::string noFile = i18n_.t("editor_no_file");
     const auto timePart = [this](const TimeField& field) {
         const std::string value = toU8(field.text->GetValue().Strip(wxString::both));
@@ -1945,7 +2364,7 @@ std::string MediaEditorFrame::ghostStatus() {
     const auto found = singleFiles_.find(page);
     if (found != singleFiles_.end()) {
         return i18n_.format("ghost_status_page",
-                            {{"page", toU8(notebook_->GetPageText(static_cast<size_t>(page)))}, {"name", nameOr(found->second->path)}});
+                            {{"page", pageTitle(page)}, {"name", nameOr(found->second->path)}});
     }
     const long long count = static_cast<long long>(mergeList_.paths.size());
     return i18n_.format("ghost_status_merge",

@@ -16,14 +16,16 @@
 
 #include "app/i18n.h"
 #include "app/settings.h"
+#include "core/media_editor.h"
 #include "gui/editor_player.h"
 
 class wxNotebook;
+class wxSimplebook;
 class wxGauge;
 class MediaEditorFrame;
 
-// نافذة «محرر الوسائط» (gui/media_editor_dialog.py): إحدى عشرة صفحة للقص
-// والدمج وحذف السكوت وبيانات الملف وتحسين الصوت والفصول واستخراج الصوت.
+// نافذة «محرر الوسائط»: أربعة تبويبات (قص وتقسيم، ودمج، وتحسين الصوت، والملف)،
+// وفي كل تبويب قائمة «العملية» تختار صفحة من الإحدى عشرة صفحة.
 // العمل في خيط بالخلفية، وصف تشغيل يسمع ملف الصفحة بمحرك المحرر نفسه.
 // الإغلاق يخفيها ولا يهدمها، فما حدده المستخدم بالاختصارات الشبحية يبقى.
 namespace media_editor_ui {
@@ -123,6 +125,25 @@ private:
 
     void buildUi();
     wxPanel* pageWithDescription(const std::string& description, wxBoxSizer*& sizer);
+    // التبويبات والعمليات
+    int currentPage() const;
+    void selectPage(int page);
+    void onOperationChosen(int tab);
+    void updateRunLabel();
+    std::string pageTitle(int page) const;
+    // [ و] عند موضع المشغّل
+    void markStart();
+    void markEnd();
+    std::optional<double> markPosition();
+    void setMark(media_editor_ui::TimeField& field, double seconds);
+    // العينة قبل التحسين
+    ump::editor::EnhanceOptions enhanceOptions() const;
+    std::string enhanceSignature() const;
+    void playPreview();
+    // مكان الحفظ والاختصارات الشبحية
+    std::string saveLocation() const;
+    void refreshSaveLocation();
+    void showGhostShortcuts();
     void timeField(wxWindow* page, wxBoxSizer* sizer, const std::string& label, media_editor_ui::TimeField& field,
                    std::function<std::string()> fileGetter = {});
     void singleFile(wxWindow* page, wxBoxSizer* sizer, media_editor_ui::SingleFile& field,
@@ -167,14 +188,14 @@ private:
     std::string segmentText(int number, double start, double end) const;
     void refreshSegments(std::optional<int> select = std::nullopt);
     void clearSegments();
-    void addSegment();
+    void addSegment(bool refocus = true);
     void removeSegment();
     void moveSegment(int step);
     void segmentsFromBookmarks();
     std::optional<std::vector<ump::Bookmark>> bookmarksFor(const std::string& path);
 
     // التنفيذ
-    std::optional<std::filesystem::path> outputFolderFor(const std::string& path);
+    std::optional<std::filesystem::path> outputFolderFor(const std::string& path, bool audioResult = false);
     std::pair<std::string, std::string> outputBase(const std::string& path);
     std::optional<std::string> askSavePath(const std::string& suggested);
     bool precise() const;
@@ -217,7 +238,19 @@ private:
     bool exiting_ = false;
 
     wxChoice* videoMode_ = nullptr;
-    wxNotebook* notebook_ = nullptr;
+    wxNotebook* notebook_ = nullptr;  // التبويبات الأربعة
+    std::vector<std::vector<int>> tabPages_;
+    std::vector<wxSimplebook*> books_;
+    std::vector<wxChoice*> operationChoices_;
+    wxWindow* pageParent_ = nullptr;
+    wxChoice* enhancePitch_ = nullptr;
+    std::string previewSignature_;
+    bool previewBusy_ = false;
+    wxChoice* saveLocation_ = nullptr;
+    wxButton* saveBrowse_ = nullptr;
+    std::optional<std::filesystem::path> askedFolder_;
+    std::string savedFolder_;
+    bool hotkeysEnabled_ = true;
     wxButton* playerPlayButton_ = nullptr;
     double iconScale_ = 1.0;
     wxStaticText* progressLabel_ = nullptr;
