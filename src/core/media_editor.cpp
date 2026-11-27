@@ -1499,7 +1499,7 @@ void enhanceRange(const fs::path& path, const fs::path& output, const EnhanceOpt
         // طبقة الصوت أولًا (قبل الفلاتر)، والسرعة والطول كما هما
         std::unique_ptr<dsp::PitchShifter> pitch;
         if (options.pitchSemitones) {
-            pitch = std::make_unique<dsp::PitchShifter>(rate, channels, options.pitchSemitones);
+            pitch = std::make_unique<dsp::PitchShifter>(rate, channels, options.pitchSemitones, options.keepFormants);
         }
         dsp::FilterChain chain(rate, channels, filters);
         // العينة صوت فقط: لا فيديو فيها

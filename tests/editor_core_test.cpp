@@ -9,6 +9,7 @@ extern "C" {
 }
 
 #include <windows.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -103,6 +104,57 @@ double wavFrequency(const fs::path& path, double from, double to) {
         }
     }
     return 0;
+}
+
+// عينات القناة الأولى بين from وto ثانية من WAV بـ 16 بت
+std::vector<double> wavSamples(const fs::path& path, double from, double to, int* rateOut = nullptr) {
+    std::ifstream in(path, std::ios::binary);
+    char id[4];
+    unsigned size = 0;
+    in.seekg(12);
+    int channels = 1;
+    int rate = 44100;
+    std::vector<double> samples;
+    while (in.read(id, 4) && in.read(reinterpret_cast<char*>(&size), 4)) {
+        if (std::string(id, 4) == "fmt ") {
+            std::vector<char> fmt(size);
+            in.read(fmt.data(), size);
+            channels = *reinterpret_cast<unsigned short*>(&fmt[2]);
+            rate = static_cast<int>(*reinterpret_cast<unsigned*>(&fmt[4]));
+        } else if (std::string(id, 4) == "data") {
+            in.seekg(static_cast<long long>(from * rate) * channels * 2, std::ios::cur);
+            std::vector<short> frame(static_cast<std::size_t>(channels));
+            for (long long i = static_cast<long long>(from * rate); i < static_cast<long long>(to * rate); ++i) {
+                if (!in.read(reinterpret_cast<char*>(frame.data()), channels * 2)) {
+                    break;
+                }
+                samples.push_back(frame[0] / 32768.0);
+            }
+            break;
+        } else {
+            in.seekg(size + (size & 1), std::ios::cur);
+        }
+    }
+    if (rateOut) {
+        *rateOut = rate;
+    }
+    return samples;
+}
+
+// طاقة الصوت بين lowHz وhighHz (تحويل فورييه على كل هرتز)
+double bandEnergy(const std::vector<double>& samples, int rate, double lowHz, double highHz) {
+    double total = 0;
+    for (double hz = lowHz; hz <= highHz; hz += 2) {
+        double re = 0;
+        double im = 0;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const double phase = 2 * 3.14159265358979 * hz * static_cast<double>(i) / rate;
+            re += samples[i] * std::cos(phase);
+            im -= samples[i] * std::sin(phase);
+        }
+        total += re * re + im * im;
+    }
+    return total;
 }
 
 // فيديو 20 ثانية 320×240 بـ 25 إطارًا وإطار مفتاحي كل ثانية، وصوت AAC.
@@ -459,6 +511,67 @@ int main(int argc, char** argv) {
         const double higherHz = wavFrequency(higherWav, 2, 8);
         check(approx(higherHz, 554.37, 5.5), "pitch +4 gives " + std::to_string(higherHz) + " Hz");
         check(approx(editor::duration(higherWav, i18n), editor::duration(wav, i18n), 0.01), "pitch keeps exact length");
+        // ديوان كامل: 440 تصير 880
+        pitch.pitchSemitones = 12;
+        const auto octaveWav = dir / "octave.wav";
+        editor::enhanceFile(wav, octaveWav, pitch, cancel, none, i18n);
+        const double octaveHz = wavFrequency(octaveWav, 2, 8);
+        check(approx(octaveHz, 880, 9), "pitch +12 gives " + std::to_string(octaveHz) + " Hz");
+        // طابع الصوت: صوت كالكلام بطبقة 150 هرتز ورنّتين عند 700 و1200. بعد الترقيق
+        // 6 درجات تبقى الطاقة عند 700 مع حفظ الطابع، وتصعد معه بدونه (إلى قرب 990)
+        {
+            const fs::path voice = dir / "voice.wav";
+            const int rate = 16000;
+            std::vector<short> samples;
+            double y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+            const auto resonator = [&](double hz, double width, double& a1, double& a2) {
+                const double r = std::exp(-3.14159265358979 * width / rate);
+                a1 = 2 * r * std::cos(2 * 3.14159265358979 * hz / rate);
+                a2 = -r * r;
+            };
+            double a1, a2, b1, b2;
+            resonator(700, 80, a1, a2);
+            resonator(1200, 100, b1, b2);
+            for (int i = 0; i < rate * 4; ++i) {
+                const double pulse = (i % (rate / 150) == 0) ? 1.0 : 0.0;
+                const double y = pulse + a1 * y1 + a2 * y2;
+                y2 = y1;
+                y1 = y;
+                const double z = y + b1 * z1 + b2 * z2;
+                z2 = z1;
+                z1 = z;
+                samples.push_back(static_cast<short>(std::clamp(z * 600.0, -32000.0, 32000.0)));
+            }
+            std::ofstream out(voice, std::ios::binary);
+            const auto u32 = [&](unsigned v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+            const auto u16 = [&](unsigned short v) { out.write(reinterpret_cast<const char*>(&v), 2); };
+            out.write("RIFF", 4);
+            u32(36 + static_cast<unsigned>(samples.size() * 2));
+            out.write("WAVEfmt ", 8);
+            u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            out.write("data", 4);
+            u32(static_cast<unsigned>(samples.size() * 2));
+            out.write(reinterpret_cast<const char*>(samples.data()), static_cast<std::streamsize>(samples.size() * 2));
+            out.close();
+            editor::EnhanceOptions shift;
+            shift.pitchSemitones = 6;
+            shift.keepFormants = true;
+            const auto kept = dir / "voice_kept.wav";
+            editor::enhanceFile(voice, kept, shift, cancel, none, i18n);
+            shift.keepFormants = false;
+            const auto moved = dir / "voice_moved.wav";
+            editor::enhanceFile(voice, moved, shift, cancel, none, i18n);
+            // نسبة الطاقة حول 700 إلى حولها بعد الصعود (990): الأعلى = الطابع في مكانه
+            const auto ratio = [&](const fs::path& path) {
+                int r = 0;
+                const auto part = wavSamples(path, 1.0, 2.0, &r);
+                return bandEnergy(part, r, 620, 780) / std::max(1e-12, bandEnergy(part, r, 910, 1070));
+            };
+            const double keptRatio = ratio(kept);
+            const double movedRatio = ratio(moved);
+            check(keptRatio > movedRatio * 1.5, "keep formants: energy near 700 Hz " + std::to_string(keptRatio) +
+                                                    " vs moved " + std::to_string(movedRatio));
+        }
         pitch.pitchSemitones = -5;
         // العينة: عشر ثوانٍ من الثانية 5، صوتًا فقط
         const auto sample = dir / "sample.wav";

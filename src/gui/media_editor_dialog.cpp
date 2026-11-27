@@ -40,7 +40,8 @@ const std::vector<int> kGainSteps = {-12, -9, -6, -3, 0, 3, 6, 9, 12};
 const std::vector<int> kFadeSeconds = {0, 1, 2, 3, 5, 10};
 const std::vector<std::string> kChapterModes = {"split", "from_bookmarks"};
 // الترقيق والتضخيم بأنصاف درجات (12 نصف درجة = ديوان)
-const std::vector<int> kPitchSteps = {-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6};
+const std::vector<int> kPitchSteps = {-12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0,
+                                      1,   2,   3,   4,  5,  6,  7,  8,  9,  10, 11, 12};
 const std::vector<std::string> kSaveLocations = {"editor", "source", "custom", "ask"};
 constexpr double kPreviewSeconds = 10.0;
 // «سماع ما حول نقطة القص»: ثوانٍ قبلها وبعدها
@@ -774,7 +775,14 @@ wxPanel* MediaEditorFrame::buildEnhancePage() {
                                     : i18n_.format(step > 0 ? "editor_pitch_up" : "editor_pitch_down",
                                                    {{"count", std::to_string(std::abs(step))}}));
     }
-    enhancePitch_ = choiceRow(page, sizer, "editor_pitch_label", pitches, 6);
+    enhancePitch_ = choiceRow(page, sizer, "editor_pitch_label", pitches, 12);
+    enhanceFormants_ = new wxCheckBox(page, wxID_ANY, wxU8(i18n_.t("editor_pitch_keep_formants")));
+    enhanceFormants_->SetValue(settings_.flag("editor_keep_formants", true));
+    enhanceFormants_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.setFlag("editor_keep_formants", enhanceFormants_->GetValue());
+        settings_.save();
+    });
+    sizer->Add(enhanceFormants_, 0, wxLEFT | wxRIGHT | wxTOP, 12);
     auto* previewHint = new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_preview_hint")));
     previewHint->Wrap(560);
     sizer->Add(previewHint, 0, wxLEFT | wxRIGHT | wxTOP, 12);
@@ -1125,6 +1133,7 @@ ump::editor::EnhanceOptions MediaEditorFrame::enhanceOptions() const {
     options.fadeIn = kFadeSeconds[static_cast<std::size_t>(std::max(0, enhanceFadeIn_->GetSelection()))];
     options.fadeOut = kFadeSeconds[static_cast<std::size_t>(std::max(0, enhanceFadeOut_->GetSelection()))];
     options.pitchSemitones = kPitchSteps[static_cast<std::size_t>(std::max(0, enhancePitch_->GetSelection()))];
+    options.keepFormants = enhanceFormants_->GetValue();
     return options;
 }
 
@@ -1133,7 +1142,7 @@ std::string MediaEditorFrame::enhanceSignature() const {
     const auto o = enhanceOptions();
     return enhanceFile_.path + "|" + o.clean + "|" + std::to_string(o.level) + std::to_string(o.normalize) + "|" +
            std::to_string(o.gainDb) + "|" + std::to_string(o.fadeIn) + "|" + std::to_string(o.fadeOut) + "|" +
-           std::to_string(o.pitchSemitones);
+           std::to_string(o.pitchSemitones) + (o.keepFormants ? "f" : "");
 }
 
 void MediaEditorFrame::playPreview() {

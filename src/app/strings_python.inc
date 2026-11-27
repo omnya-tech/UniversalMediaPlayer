@@ -421,6 +421,7 @@
 {"editor_part_name", "الجزء {number}", "part {number}"},
 {"editor_parts_done", "وعدد الأجزاء {count}.", "Number of parts: {count}."},
 {"editor_pitch_down", "تضخيم: درجة {count}", "Deeper: step {count}"},
+{"editor_pitch_keep_formants", "حفظ طابع الصوت مع الترقيق والتضخيم (لا يصير رفيعًا كالطفل ولا غليظًا)", "Keep the voice character when raising or lowering the pitch (no childlike or heavy voice)"},
 {"editor_pitch_label", "طبقة الصوت (والسرعة كما هي)", "Voice pitch (speed unchanged)"},
 {"editor_pitch_none", "بلا تغيير", "No change"},
 {"editor_pitch_up", "ترقيق: درجة {count}", "Higher: step {count}"},

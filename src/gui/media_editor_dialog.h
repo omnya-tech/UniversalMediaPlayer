@@ -244,6 +244,7 @@ private:
     std::vector<wxChoice*> operationChoices_;
     wxWindow* pageParent_ = nullptr;
     wxChoice* enhancePitch_ = nullptr;
+    wxCheckBox* enhanceFormants_ = nullptr;
     std::string previewSignature_;
     bool previewBusy_ = false;
     wxChoice* saveLocation_ = nullptr;

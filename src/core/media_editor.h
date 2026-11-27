@@ -97,6 +97,8 @@ struct EnhanceOptions {
     double fadeOut = 0;
     // الترقيق (موجب) والتضخيم (سالب) بأنصاف درجات، والسرعة كما هي
     int pitchSemitones = 0;
+    // طابع الصوت كما هو مع الترقيق والتضخيم
+    bool keepFormants = true;
     bool hasWork() const {
         return clean != "off" || level || normalize || gainDb != 0 || fadeIn > 0 || fadeOut > 0 || pitchSemitones != 0;
     }

@@ -498,11 +498,17 @@ struct PitchShifter::Impl {
     std::vector<std::vector<float>> out;
 };
 
-PitchShifter::PitchShifter(int sampleRate, int channels, double semitones) : impl_(std::make_unique<Impl>()) {
+PitchShifter::PitchShifter(int sampleRate, int channels, double semitones, bool keepFormants)
+    : impl_(std::make_unique<Impl>()) {
     impl_->channels = std::max(1, channels);
     impl_->stretch.presetDefault(impl_->channels, static_cast<float>(sampleRate));
     // حد النغمية الموصى به للكلام: ما فوق 8 كيلوهرتز يُنقل كما هو بلا تنغيم
     impl_->stretch.setTransposeSemitones(static_cast<float>(semitones), 8000.0f / static_cast<float>(sampleRate));
+    if (keepFormants) {
+        // الطابع لا يتحرك مع الطبقة، والمكتبة تقدّر طبقة الصوت الأساسية بنفسها
+        impl_->stretch.setFormantFactor(1.0f, true);
+        impl_->stretch.setFormantBase(0.0f);
+    }
     impl_->skip = impl_->stretch.inputLatency() + impl_->stretch.outputLatency();
     impl_->in.assign(static_cast<std::size_t>(impl_->channels), {});
     impl_->out.assign(static_cast<std::size_t>(impl_->channels), {});

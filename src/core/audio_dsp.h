@@ -40,9 +40,11 @@ private:
 // رفع طبقة الصوت أو خفضها بأنصاف الدرجات والسرعة كما هي (Signalsmith Stretch):
 // يعمل على ترددات الصوت لا على قطع منه تُلصق متداخلة، فلا يخرج بنبرة الروبوت
 // التي تتركها asetrate مع atempo. الناتج بطول الداخل نفسه بالضبط.
+// keepFormants: رنّات الحلق والفم (طابع الصوت) تبقى مكانها، فيعلو الصوت أو ينخفض
+// ويبقى صوت الشخص نفسه، لا رفيعًا كالطفل ولا غليظًا.
 class PitchShifter {
 public:
-    PitchShifter(int sampleRate, int channels, double semitones);
+    PitchShifter(int sampleRate, int channels, double semitones, bool keepFormants = true);
     ~PitchShifter();
     PitchShifter(const PitchShifter&) = delete;
     PitchShifter& operator=(const PitchShifter&) = delete;
