@@ -108,6 +108,7 @@ set(UMP_SOURCES
     src/core/media_probe.cpp
     src/core/update_check.cpp
     src/core/audio_dsp.cpp
+    src/core/alert_tone.cpp
     src/core/audio_devices.cpp
     src/core/audio_recorder.cpp
     src/app/output_folders.cpp

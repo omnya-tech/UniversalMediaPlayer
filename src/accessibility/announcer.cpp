@@ -68,6 +68,7 @@ bool Announcer::initialize() {
             continue;
         }
         module_ = module;
+        braille_ = reinterpret_cast<SpeakTextFn>(GetProcAddress(module, "nvdaController_brailleMessage"));
         speak_ = speak;
         cancel_ = cancel;
         testRunning_ = test;
@@ -188,6 +189,13 @@ void Announcer::announce(const std::wstring& text) {
 
 void Announcer::announce(const std::string& utf8Text) { announce(paths::toWide(utf8Text)); }
 
+bool Announcer::braille(const std::wstring& text) {
+    initialize();
+    return braille_ && nvdaRunning() && braille_(text.c_str()) == 0;
+}
+
+bool Announcer::braille(const std::string& utf8Text) { return braille(paths::toWide(utf8Text)); }
+
 void Announcer::cancel() {
     if (cancel_ && nvdaRunning()) {
         cancel_();
@@ -210,6 +218,7 @@ void Announcer::unload() {
     hostProviderFn_ = nullptr;
     notificationFn_ = nullptr;
     speak_ = nullptr;
+    braille_ = nullptr;
     cancel_ = nullptr;
     testRunning_ = nullptr;
     tried_ = false;

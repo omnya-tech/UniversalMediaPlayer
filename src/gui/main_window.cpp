@@ -1635,6 +1635,7 @@ void MainWindow::showRecorder() {
         return;
     }
     recorder_ = new RecorderFrame(i18n_, settings_, [this](const std::string& text) { announce(text, {}, true); });
+    recorder_->setBraille([this](const std::string& text) { return announcer_.braille(text); });
     recorder_->setAfterSave([this](const std::string& path) { openPath(path); },
                             [this](const std::string& path) {
                                 MediaEditorFrame* editor = ensureMediaEditor();

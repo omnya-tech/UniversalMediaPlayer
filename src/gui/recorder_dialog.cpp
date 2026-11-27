@@ -1,5 +1,7 @@
 #include "gui/recorder_dialog.h"
 
+#include "core/alert_tone.h"
+
 #include <windows.h>
 #include <mmsystem.h>
 #include <wx/clipbrd.h>
@@ -68,6 +70,12 @@ void chime(const ump::Settings& settings, bool error) {
 // الإيقاف التلقائي بالدقائق (0 بلا إيقاف)، وما يحدث بعد الحفظ
 const std::vector<int> kAutoStopMinutes = {0, 5, 10, 15, 30, 45, 60, 90, 120, 180};
 const std::vector<std::string> kAfterSave = {"nothing", "play", "edit"};
+// طرق التنبيه، وحدود المراقبة: قمة فوق -1 ديسيبل تقترب من التشوّه، وما تحت
+// -74 ديسيبل عشر ثوانٍ انقطاع لا سكوت (الغرفة الهادئة نفسها أعلى من ذلك)
+const std::vector<std::string> kAlertModes = {"speech", "tone", "braille", "off"};
+constexpr double kNearClipPeak = 0.89;
+constexpr double kSilentRms = 0.0002;
+constexpr double kSilentSeconds = 10.0;
 }  // namespace
 
 // ===================================================================== مؤشر المستوى
@@ -81,6 +89,13 @@ LevelMeter::LevelMeter(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPo
 void LevelMeter::setLevel(double rms, double peak) {
     rms_ = std::clamp(rms, 0.0, 1.0);
     peak_ = std::clamp(peak, 0.0, 1.0);
+    Refresh();
+}
+
+void LevelMeter::setWarning(const wxString& text, const wxColour& colour) {
+    warning_ = text;
+    warningColour_ = colour;
+    warningUntil_ = wxGetLocalTimeMillis() + 1500;
     Refresh();
 }
 
@@ -105,6 +120,54 @@ void LevelMeter::onPaint(wxPaintEvent&) {
         gc->SetBrush(wxBrush(wxColour(255, 255, 255)));
         gc->DrawRectangle(std::min(size.x - 3.0, size.x * peak_), 0, 3, size.y);
     }
+    // العلامة: إطار ملوّن ونص في وسط المؤشر لمدة قصيرة
+    if (!warning_.empty() && wxGetLocalTimeMillis() < warningUntil_) {
+        gc->SetPen(wxPen(warningColour_, 3));
+        gc->SetBrush(*wxTRANSPARENT_BRUSH);
+        gc->DrawRoundedRectangle(1.5, 1.5, size.x - 3, size.y - 3, 6);
+        gc->SetFont(wxFont(11, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD), *wxWHITE);
+        double w = 0;
+        double h = 0;
+        gc->GetTextExtent(warning_, &w, &h);
+        gc->SetBrush(wxBrush(warningColour_));
+        gc->SetPen(*wxTRANSPARENT_PEN);
+        gc->DrawRoundedRectangle((size.x - w) / 2 - 8, (size.y - h) / 2 - 2, w + 16, h + 4, 4);
+        gc->DrawText(warning_, (size.x - w) / 2, (size.y - h) / 2);
+    }
+}
+
+// ===================================================================== الاختصارات المرسومة
+
+ShortcutStrip::ShortcutStrip(wxWindow* parent)
+    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE) {
+    SetBackgroundStyle(wxBG_STYLE_PAINT);
+    SetMinSize(wxSize(-1, 22));
+    Bind(wxEVT_PAINT, &ShortcutStrip::onPaint, this);
+}
+
+void ShortcutStrip::setLines(const std::vector<wxString>& lines) {
+    if (lines == lines_) {
+        return;
+    }
+    lines_ = lines;
+    SetMinSize(wxSize(-1, 6 + 18 * static_cast<int>(std::max<std::size_t>(1, lines_.size()))));
+    GetParent()->Layout();
+    Refresh();
+}
+
+void ShortcutStrip::onPaint(wxPaintEvent&) {
+    wxAutoBufferedPaintDC dc(this);
+    dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+    dc.Clear();
+    dc.SetFont(wxFont(9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
+    dc.SetTextForeground(wxColour(176, 190, 210));
+    const wxSize size = GetClientSize();
+    int y = 3;
+    for (const auto& line : lines_) {
+        const wxSize extent = dc.GetTextExtent(line);
+        dc.DrawText(line, (size.x - extent.x) / 2, y);
+        y += 18;
+    }
 }
 
 // ===================================================================== النافذة
@@ -127,6 +190,7 @@ RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Ann
                         return;
                     }
                     meter_->setLevel(rms, peak);
+                    monitorLevel(rms, peak);
                     if (recorder_->hadClipping() && !clippingShown_ && recorder_->recording()) {
                         clippingShown_ = true;
                         clippingWarning_->SetLabel(wxU8(i18n_.t("recorder_clipping_live_warning")));
@@ -177,6 +241,14 @@ RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Ann
             Close();
         } else if (event.ControlDown() && !event.AltDown() && key == 'R') {
             toggleRecording();
+        } else if (event.ControlDown() && !event.AltDown() && key == 'S') {
+            if (isRecording()) {
+                performStop();
+            }
+        } else if (event.ControlDown() && !event.AltDown() && key == 'P') {
+            if (isRecording()) {
+                pauseResume();
+            }
         } else if (event.ControlDown() && !event.AltDown() && key == 'L') {
             announceLevel();
         } else if (event.ControlDown() && !event.AltDown() && key == 'B') {
@@ -188,6 +260,7 @@ RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Ann
     uiTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         elapsed_->SetLabel(formatElapsed(recorder_->elapsedSeconds()));
         checkAutoStop();
+        refreshStatus();
     });
     micCheckTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         if (--micCheckRemaining_ > 0) {
@@ -226,10 +299,18 @@ void RecorderFrame::buildUi() {
     clippingWarning_->SetForegroundColour(wxColour(255, 209, 102));
     clippingWarning_->Hide();
     displaySizer->Add(clippingWarning_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    // سطر الحالة أثناء التسجيل: الإعدادات باختصار، والإيقاف التلقائي، والعلامات
+    statusLine_ = new wxStaticText(display, wxID_ANY, wxEmptyString);
+    statusLine_->SetForegroundColour(wxColour(220, 228, 240));
+    statusLine_->Hide();
+    displaySizer->Add(statusLine_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    shortcuts_ = new ShortcutStrip(display);
+    displaySizer->Add(shortcuts_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     display->SetSizer(displaySizer);
     main->Add(display, 0, wxEXPAND | wxALL, 10);
 
     auto* box = new wxStaticBoxSizer(wxVERTICAL, panel, t("recorder_settings_box"));
+    settingsBox_ = box;
     wxWindow* parent = box->GetStaticBox();
     const auto labeled = [&](wxSizer* row, const wxString& label, wxWindow* control, int proportion = 1) {
         row->Add(new wxStaticText(parent, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
@@ -253,6 +334,7 @@ void RecorderFrame::buildUi() {
     levelRow->Add(micLevelSlider_, 1, wxALIGN_CENTER_VERTICAL);
     levelRow->Add(micLevelValue_, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
     box->Add(levelRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    keepRow_ = levelRow;  // مستوى المايكروفون يبقى أثناء التسجيل
     micLevelNote_ = new wxStaticText(parent, wxID_ANY, wxEmptyString);
     micLevelNote_->Hide();
     box->Add(micLevelNote_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
@@ -379,6 +461,39 @@ void RecorderFrame::buildUi() {
     afterRow->Add(afterSaveChoice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     box->Add(afterRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
 
+    // تنبيه مشكلات الصوت أثناء التسجيل، بطريقة لا يلتقطها المايكروفون
+    auto* alertRow = new wxBoxSizer(wxHORIZONTAL);
+    wxArrayString alerts;
+    for (const auto& mode : kAlertModes) {
+        alerts.Add(wxU8(i18n_.t("recorder_alert_" + mode)));
+    }
+    auto* alertCaption = new wxStaticText(parent, wxID_ANY, t("recorder_alert_label"));
+    alertChoice_ = new wxChoice(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, alerts);
+    alertChoice_->SetName(t("recorder_alert_label"));
+    alertChoice_->SetToolTip(t("recorder_alert_hint"));
+    const auto storedAlert = std::find(kAlertModes.begin(), kAlertModes.end(), settings_.text("recorder_alert_mode", "speech"));
+    alertChoice_->SetSelection(storedAlert == kAlertModes.end() ? 0 : static_cast<int>(storedAlert - kAlertModes.begin()));
+    alertRow->Add(alertCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    alertRow->Add(alertChoice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    box->Add(alertRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    auto* alertDeviceRow = new wxBoxSizer(wxHORIZONTAL);
+    alertDeviceLabel_ = new wxStaticText(parent, wxID_ANY, t("recorder_alert_device_label"));
+    alertDevices_ = ump::alert_tone::outputDevices();
+    wxArrayString outputs;
+    for (const auto& name : alertDevices_) {
+        outputs.Add(wxU8(name));
+    }
+    alertDeviceChoice_ = new wxChoice(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, outputs);
+    alertDeviceChoice_->SetName(t("recorder_alert_device_label"));
+    alertDeviceChoice_->SetToolTip(t("recorder_alert_hint"));
+    const auto storedDevice = std::find(alertDevices_.begin(), alertDevices_.end(), settings_.text("recorder_alert_device", ""));
+    if (storedDevice != alertDevices_.end()) {
+        alertDeviceChoice_->SetSelection(static_cast<int>(storedDevice - alertDevices_.begin()));
+    }
+    alertDeviceRow->Add(alertDeviceLabel_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    alertDeviceRow->Add(alertDeviceChoice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    box->Add(alertDeviceRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
     exclusiveCheck_ = new wxCheckBox(parent, wxID_ANY, t("recorder_exclusive_label"));
     exclusiveCheck_->SetValue(settings_.flag("recorder_exclusive", true));
     box->Add(exclusiveCheck_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
@@ -423,6 +538,10 @@ void RecorderFrame::buildUi() {
     buttons->Add(recordButton_, 0, wxRIGHT, 8);
     buttons->Add(pauseButton_, 0, wxRIGHT, 8);
     buttons->Add(stopButton_, 0);
+    markButton_ = new wxButton(panel, wxID_ANY, t("recorder_mark_button"), wxDefaultPosition, wxSize(120, 42));
+    markButton_->SetFont(buttonFont);
+    markButton_->Hide();
+    buttons->Add(markButton_, 0, wxLEFT, 8);
     buttons->AddStretchSpacer(1);
     main->Add(buttons, 0, wxEXPAND | wxBOTTOM, 12);
     panel->SetSizer(main);
@@ -502,6 +621,21 @@ void RecorderFrame::buildUi() {
         settings_.setJsonValue("recorder_gate_pause", selectedPause());
         settings_.save();
     });
+    alertChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.setText("recorder_alert_mode", alertMode());
+        settings_.save();
+        syncAlertDevice();
+    });
+    alertDeviceChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        const int index = alertDeviceChoice_->GetSelection();
+        if (index >= 0 && index < static_cast<int>(alertDevices_.size())) {
+            settings_.setText("recorder_alert_device", alertDevices_[static_cast<std::size_t>(index)]);
+            settings_.save();
+            // تجربة النغمة على الجهاز المختار نفسه
+            ump::alert_tone::play(alertDevices_[static_cast<std::size_t>(index)], ump::alert_tone::Kind::Loud);
+        }
+    });
+    markButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { addMark(); });
     autoStopChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         settings_.setNumber("recorder_auto_stop_minutes", autoStopMinutes());
         settings_.save();
@@ -530,6 +664,8 @@ void RecorderFrame::buildUi() {
 
     refreshCapabilities();
     refreshMicLevel();
+    syncAlertDevice();
+    refreshShortcuts();
     Layout();
     Centre();
     deviceChoice_->SetFocus();
@@ -752,7 +888,19 @@ void RecorderFrame::setRecordingControls(bool recording) {
                                                               exclusiveCheck_, autoStopChoice_}) {
         control->Enable(!recording);
     }
+    micCheckButton_->Enable(!recording);
+    showRecordingScreen(recording);
+    // التركيز على «إيقاف وحفظ» أثناء التسجيل، وعلى «بدء التسجيل» بعده
+    wxButton* target = recording ? stopButton_ : recordButton_;
+    target->SetFocus();
+    SetDefaultItem(target);
+    CallAfter([target] {
+        if (target->IsEnabled()) {
+            target->SetFocus();
+        }
+    });
     if (!recording) {
+        syncAlertDevice();
         syncGatePause();
         const int selection = deviceChoice_->GetSelection();
         if (selection >= 0 && selection < static_cast<int>(devices_.size())) {
@@ -967,6 +1115,157 @@ void RecorderFrame::performStop() {
     const wxString path = wxU8(ump::paths::pathToUtf8(outputPath_));
     outputLabel_->SetLabel(path);
     outputLabel_->SetToolTip(path);
+}
+
+void RecorderFrame::showRecordingScreen(bool recording) {
+    // الإعدادات المعطّلة تختفي أثناء التسجيل، وتعود كما كانت بعده
+    if (recording && hiddenRows_.empty()) {
+        // كل نافذة بحالتها: بعضها مخفي أصلًا (معدل البت مع wav مثلًا)
+        std::function<void(wxSizer*)> collect = [&](wxSizer* sizer) {
+            for (wxSizerItem* item : sizer->GetChildren()) {
+                if (item->GetSizer() == keepRow_) {
+                    continue;
+                }
+                if (wxWindow* window = item->GetWindow()) {
+                    hiddenRows_.emplace_back(window, window->IsShown());
+                    window->Hide();
+                } else if (wxSizer* inner = item->GetSizer()) {
+                    collect(inner);
+                }
+            }
+        };
+        collect(settingsBox_);
+        micCheckButton_->Hide();
+        markButton_->Show();
+        statusLine_->Show();
+        lastClipEvents_ = 0;
+        quietSince_ = -1;
+        lastAlert_.clear();
+    } else if (!recording && !hiddenRows_.empty()) {
+        for (auto& [window, shown] : hiddenRows_) {
+            window->Show(shown);
+        }
+        hiddenRows_.clear();
+        micCheckButton_->Show();
+        markButton_->Hide();
+        statusLine_->Hide();
+    }
+    refreshStatus();
+    refreshShortcuts();
+    Layout();
+}
+
+void RecorderFrame::refreshStatus() {
+    if (!statusLine_ || !statusLine_->IsShown()) {
+        return;
+    }
+    std::vector<std::string> parts;
+    const int device = deviceChoice_->GetSelection();
+    if (device >= 0 && device < static_cast<int>(devices_.size())) {
+        parts.push_back(devices_[static_cast<std::size_t>(device)].name);
+    }
+    parts.push_back(toU8(formatChoice_->GetStringSelection()));
+    parts.push_back(toU8(channelsChoice_->GetStringSelection()));
+    const int minutes = autoStopMinutes();
+    if (minutes > 0 && recorder_) {
+        const double left = std::max(0.0, minutes * 60.0 - recorder_->elapsedSeconds());
+        parts.push_back(i18n_.format("recorder_status_auto_left", {{"time", formatElapsed(left)}}));
+    }
+    if (!marks_.empty()) {
+        parts.push_back(i18n_.countPhrase("count_bookmarks", static_cast<long long>(marks_.size())));
+    }
+    std::string line;
+    for (const auto& part : parts) {
+        line += (line.empty() ? "" : "، ") + part;
+    }
+    if (toU8(statusLine_->GetLabel()) != line) {
+        statusLine_->SetLabel(wxU8(line));
+    }
+}
+
+void RecorderFrame::refreshShortcuts() {
+    if (!shortcuts_) {
+        return;
+    }
+    if (isRecording()) {
+        shortcuts_->setLines({wxU8(i18n_.t("recorder_keys_recording_1")), wxU8(i18n_.t("recorder_keys_recording_2"))});
+    } else {
+        shortcuts_->setLines({wxU8(i18n_.t("recorder_keys_idle"))});
+    }
+}
+
+std::string RecorderFrame::alertMode() const {
+    const int index = alertChoice_ ? alertChoice_->GetSelection() : 0;
+    return kAlertModes[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(kAlertModes.size()) - 1))];
+}
+
+void RecorderFrame::syncAlertDevice() {
+    const bool tone = alertMode() == "tone" && !alertDevices_.empty();
+    alertDeviceChoice_->Enable(tone && !isRecording());
+    alertDeviceLabel_->Enable(tone);
+}
+
+void RecorderFrame::monitorLevel(double rms, double peak) {
+    // يتابع الصوت الداخل: يقترب من التشوّه، أو تشوّه فعلًا، أو انقطع تمامًا
+    if (!recorder_->recording() || micChecking_ || recorder_->paused()) {
+        quietSince_ = -1;
+        return;
+    }
+    const double now = wxGetLocalTimeMillis().ToDouble() / 1000.0;
+    std::string kind;
+    const int clips = recorder_->clipEvents();
+    if (clips > lastClipEvents_) {
+        lastClipEvents_ = clips;
+        kind = "clipped";
+    } else if (peak >= kNearClipPeak) {
+        kind = "loud";
+    }
+    if (rms < kSilentRms) {
+        if (quietSince_ < 0) {
+            quietSince_ = now;
+        } else if (now - quietSince_ >= kSilentSeconds && kind.empty()) {
+            kind = "silent";
+        }
+    } else {
+        quietSince_ = -1;
+    }
+    if (kind.empty()) {
+        return;
+    }
+    // العلامة المرسومة دائمًا، والتنبيه للكفيف بفاصل حتى لا يتكرر
+    if (kind == "clipped") {
+        meter_->setWarning(wxU8(i18n_.t("recorder_visual_clipped")), wxColour(220, 40, 40));
+    } else if (kind == "loud") {
+        meter_->setWarning(wxU8(i18n_.t("recorder_visual_loud")), wxColour(230, 140, 20));
+    } else {
+        meter_->setWarning(wxU8(i18n_.t("recorder_visual_silent")), wxColour(90, 110, 200));
+    }
+    const double gap = kind == "silent" ? 20.0 : 6.0;
+    const auto last = lastAlert_.find(kind);
+    if (last != lastAlert_.end() && now - last->second < gap) {
+        return;
+    }
+    lastAlert_[kind] = now;
+    alertProblem(kind);
+}
+
+void RecorderFrame::alertProblem(const std::string& kind) {
+    const std::string mode = alertMode();
+    const std::string message = i18n_.t("recorder_warn_" + kind);
+    if (mode == "speech") {
+        say(message);
+    } else if (mode == "braille") {
+        if (braille_) {
+            braille_(message);
+        }
+    } else if (mode == "tone") {
+        const int index = alertDeviceChoice_->GetSelection();
+        if (index >= 0 && index < static_cast<int>(alertDevices_.size())) {
+            using ump::alert_tone::Kind;
+            ump::alert_tone::play(alertDevices_[static_cast<std::size_t>(index)],
+                                  kind == "clipped" ? Kind::Clipped : (kind == "loud" ? Kind::Loud : Kind::Silent));
+        }
+    }
 }
 
 void RecorderFrame::addMark() {

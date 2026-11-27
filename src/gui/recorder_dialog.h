@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -24,12 +25,31 @@ class LevelMeter : public wxPanel {
 public:
     explicit LevelMeter(wxWindow* parent);
     void setLevel(double rms, double peak);
+    // علامة مرسومة للمبصر فوق المؤشر («عالٍ جدًا»، «تشوّه»...)، تختفي وحدها
+    void setWarning(const wxString& text, const wxColour& colour);
     bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
 
 private:
     void onPaint(wxPaintEvent& event);
     double rms_ = 0;
     double peak_ = 0;
+    wxString warning_;
+    wxColour warningColour_;
+    wxLongLong warningUntil_ = 0;
+};
+
+// الاختصارات مرسومة للمبصر: لا نص فيها يصل إليه قارئ الشاشة، ولا تأخذ التركيز.
+class ShortcutStrip : public wxWindow {
+public:
+    explicit ShortcutStrip(wxWindow* parent);
+    void setLines(const std::vector<wxString>& lines);
+    bool AcceptsFocus() const override { return false; }
+    bool AcceptsFocusFromKeyboard() const override { return false; }
+
+private:
+    void onPaint(wxPaintEvent& event);
+    std::vector<wxString> lines_;
 };
 
 // نافذة مسجّل الصوت (gui/audio_recorder_dialog.py): نافذة مستقلة لها زرها في
@@ -48,6 +68,8 @@ public:
     void setQuickMode(bool quick) { quickMode_ = quick; }
     // عند الخروج: يحفظ بلا تشغيل ولا فتح في المحرر
     void stopForExit();
+    // رسالة برايل بلا كلام (من قارئ الشاشة)، لتنبيه «برايل فقط»
+    void setBraille(std::function<bool(const std::string&)> braille) { braille_ = std::move(braille); }
     // «بعد الحفظ»: تشغيل التسجيل في المشغّل، أو فتحه في محرر الوسائط
     using OpenFile = std::function<void(const std::string&)>;
     void setAfterSave(OpenFile play, OpenFile edit) {
@@ -91,6 +113,29 @@ private:
     bool autoStopReached_ = false;
     OpenFile playFile_;
     OpenFile editFile_;
+    std::function<bool(const std::string&)> braille_;
+    // شاشة التسجيل: الإعدادات تختفي ويبقى مستوى المايكروفون
+    void showRecordingScreen(bool recording);
+    void refreshStatus();
+    void refreshShortcuts();
+    // مراقبة الصوت أثناء التسجيل والتنبيه
+    void monitorLevel(double rms, double peak);
+    void alertProblem(const std::string& kind);
+    std::string alertMode() const;
+    void syncAlertDevice();
+    std::vector<std::pair<wxWindow*, bool>> hiddenRows_;
+    wxStaticBoxSizer* settingsBox_ = nullptr;
+    wxSizer* keepRow_ = nullptr;
+    wxStaticText* statusLine_ = nullptr;
+    ShortcutStrip* shortcuts_ = nullptr;
+    wxButton* markButton_ = nullptr;
+    wxChoice* alertChoice_ = nullptr;
+    wxStaticText* alertDeviceLabel_ = nullptr;
+    wxChoice* alertDeviceChoice_ = nullptr;
+    std::vector<std::string> alertDevices_;
+    int lastClipEvents_ = 0;
+    double quietSince_ = -1;
+    std::map<std::string, double> lastAlert_;
     int autoStopMinutes() const;
     void checkAutoStop();
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

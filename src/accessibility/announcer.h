@@ -27,6 +27,10 @@ public:
 
     bool nvdaAvailable() const { return speak_ != nullptr; }
 
+    // رسالة على سطر برايل فقط بلا كلام (NVDA)، وتُرجع false بلا NVDA.
+    bool braille(const std::wstring& text);
+    bool braille(const std::string& utf8Text);
+
     // إيقاف كل ما يقوله القارئ الآن (قبل فتح نافذة حوار مثلًا).
     void cancel();
 
@@ -46,6 +50,7 @@ private:
     SpeakTextFn speak_ = nullptr;
     NoArgFn cancel_ = nullptr;
     NoArgFn testRunning_ = nullptr;
+    SpeakTextFn braille_ = nullptr;
 
     void* jaws_ = nullptr;      // IDispatch*
     long jawsSayStringId_ = 0;  // DISPID
