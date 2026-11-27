@@ -37,6 +37,7 @@
 #include "core/equalizer.h"
 #include "core/formats.h"
 #include "gui/converter_dialog.h"
+#include "gui/media_editor_dialog.h"
 #include "gui/recorder_dialog.h"
 #include "gui/editor_hotkeys.h"
 #include "core/media_probe.h"
@@ -1191,7 +1192,7 @@ void MainWindow::onClose(wxCloseEvent& event) {
                                     wxU8(i18n_.t("btn_cancel_action")));
         const int answer = dialog.ShowModal();
         if (answer == wxID_YES) {
-            recorder_->stopAndSave();
+            recorder_->stopForExit();
         } else if (answer == wxID_NO) {
             recorder_->discardRecording();
         } else {
@@ -1634,6 +1635,13 @@ void MainWindow::showRecorder() {
         return;
     }
     recorder_ = new RecorderFrame(i18n_, settings_, [this](const std::string& text) { announce(text, {}, true); });
+    recorder_->setAfterSave([this](const std::string& path) { openPath(path); },
+                            [this](const std::string& path) {
+                                MediaEditorFrame* editor = ensureMediaEditor();
+                                editor->loadFile(path);
+                                editor->Show();
+                                editor->Raise();
+                            });
     recorder_->Show();
     recorder_->Raise();
 }

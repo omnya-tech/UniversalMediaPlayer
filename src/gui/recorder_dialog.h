@@ -46,6 +46,14 @@ public:
     void discardRecording();
     // التسجيل السريع (Ctrl+R): إغلاق النافذة أثناء التسجيل يخفيها ويكمل.
     void setQuickMode(bool quick) { quickMode_ = quick; }
+    // عند الخروج: يحفظ بلا تشغيل ولا فتح في المحرر
+    void stopForExit();
+    // «بعد الحفظ»: تشغيل التسجيل في المشغّل، أو فتحه في محرر الوسائط
+    using OpenFile = std::function<void(const std::string&)>;
+    void setAfterSave(OpenFile play, OpenFile edit) {
+        playFile_ = std::move(play);
+        editFile_ = std::move(edit);
+    }
 
 private:
     void buildUi();
@@ -78,6 +86,13 @@ private:
     ump::Settings& settings_;
     Announce announce_;
     bool quickMode_ = false;
+    bool exiting_ = false;
+    bool autoStopWarned_ = false;
+    bool autoStopReached_ = false;
+    OpenFile playFile_;
+    OpenFile editFile_;
+    int autoStopMinutes() const;
+    void checkAutoStop();
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::unique_ptr<ump::recorder::AudioRecorder> recorder_;
     std::vector<ump::audio_devices::Device> devices_;
@@ -120,6 +135,8 @@ private:
     wxChoice* enhanceChoice_ = nullptr;
     wxChoice* gateChoice_ = nullptr;
     wxChoice* pauseChoice_ = nullptr;
+    wxChoice* autoStopChoice_ = nullptr;
+    wxChoice* afterSaveChoice_ = nullptr;
     wxCheckBox* exclusiveCheck_ = nullptr;
     wxChoice* bitrateChoice_ = nullptr;
     wxStaticText* losslessNote_ = nullptr;

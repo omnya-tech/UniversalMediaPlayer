@@ -64,6 +64,10 @@ void chime(const ump::Settings& settings, bool error) {
     }
 }
 
+
+// الإيقاف التلقائي بالدقائق (0 بلا إيقاف)، وما يحدث بعد الحفظ
+const std::vector<int> kAutoStopMinutes = {0, 5, 10, 15, 30, 45, 60, 90, 120, 180};
+const std::vector<std::string> kAfterSave = {"nothing", "play", "edit"};
 }  // namespace
 
 // ===================================================================== مؤشر المستوى
@@ -181,7 +185,10 @@ RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Ann
             event.Skip();
         }
     });
-    uiTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { elapsed_->SetLabel(formatElapsed(recorder_->elapsedSeconds())); });
+    uiTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        elapsed_->SetLabel(formatElapsed(recorder_->elapsedSeconds()));
+        checkAutoStop();
+    });
     micCheckTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
         if (--micCheckRemaining_ > 0) {
             elapsed_->SetLabel(std::to_string(micCheckRemaining_));
@@ -334,6 +341,44 @@ void RecorderFrame::buildUi() {
     box->Add(pauseRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
     syncGatePause();
 
+    // الإيقاف التلقائي بعد مدة، وما يحدث بعد الحفظ
+    auto* autoRow = new wxBoxSizer(wxHORIZONTAL);
+    wxArrayString stops;
+    for (const int minutes : kAutoStopMinutes) {
+        if (minutes == 0) {
+            stops.Add(t("recorder_auto_stop_off"));
+        } else if (minutes % 60 == 0) {
+            stops.Add(wxU8(i18n_.countPhrase("count_hours", minutes / 60)));
+        } else {
+            stops.Add(wxU8(i18n_.countPhrase("count_minutes", minutes)));
+        }
+    }
+    auto* autoCaption = new wxStaticText(parent, wxID_ANY, t("recorder_auto_stop_label"));
+    autoStopChoice_ = new wxChoice(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, stops);
+    autoStopChoice_->SetName(t("recorder_auto_stop_label"));
+    autoStopChoice_->SetToolTip(t("recorder_auto_stop_hint"));
+    const auto storedStop = std::find(kAutoStopMinutes.begin(), kAutoStopMinutes.end(),
+                                      static_cast<int>(settings_.number("recorder_auto_stop_minutes", 0)));
+    autoStopChoice_->SetSelection(storedStop == kAutoStopMinutes.end() ? 0
+                                                                       : static_cast<int>(storedStop - kAutoStopMinutes.begin()));
+    autoRow->Add(autoCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    autoRow->Add(autoStopChoice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    box->Add(autoRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+    auto* afterRow = new wxBoxSizer(wxHORIZONTAL);
+    wxArrayString afters;
+    for (const auto& action : kAfterSave) {
+        afters.Add(wxU8(i18n_.t("recorder_after_save_" + action)));
+    }
+    auto* afterCaption = new wxStaticText(parent, wxID_ANY, t("recorder_after_save_label"));
+    afterSaveChoice_ = new wxChoice(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, afters);
+    afterSaveChoice_->SetName(t("recorder_after_save_label"));
+    const auto storedAfter = std::find(kAfterSave.begin(), kAfterSave.end(), settings_.text("recorder_after_save", "nothing"));
+    afterSaveChoice_->SetSelection(storedAfter == kAfterSave.end() ? 0 : static_cast<int>(storedAfter - kAfterSave.begin()));
+    afterRow->Add(afterCaption, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    afterRow->Add(afterSaveChoice_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    box->Add(afterRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
     exclusiveCheck_ = new wxCheckBox(parent, wxID_ANY, t("recorder_exclusive_label"));
     exclusiveCheck_->SetValue(settings_.flag("recorder_exclusive", true));
     box->Add(exclusiveCheck_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
@@ -455,6 +500,15 @@ void RecorderFrame::buildUi() {
     });
     pauseChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         settings_.setJsonValue("recorder_gate_pause", selectedPause());
+        settings_.save();
+    });
+    autoStopChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.setNumber("recorder_auto_stop_minutes", autoStopMinutes());
+        settings_.save();
+    });
+    afterSaveChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        const int index = std::max(0, afterSaveChoice_->GetSelection());
+        settings_.setText("recorder_after_save", kAfterSave[static_cast<std::size_t>(index)]);
         settings_.save();
     });
     exclusiveCheck_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
@@ -695,7 +749,7 @@ void RecorderFrame::setRecordingControls(bool recording) {
     secondaryChoice_->Enable(!recording && dualCheck_->IsChecked());
     for (wxWindow* control : std::initializer_list<wxWindow*>{rateChoice_, channelsChoice_, bitDepthChoice_, formatChoice_,
                                                               bitrateChoice_, enhanceChoice_, gateChoice_, pauseChoice_,
-                                                              exclusiveCheck_}) {
+                                                              exclusiveCheck_, autoStopChoice_}) {
         control->Enable(!recording);
     }
     if (!recording) {
@@ -711,6 +765,34 @@ bool RecorderFrame::isRecording() const { return recorder_ && recorder_->recordi
 
 void RecorderFrame::stopAndSave() {
     if (isRecording()) {
+        performStop();
+    }
+}
+
+void RecorderFrame::stopForExit() {
+    exiting_ = true;
+    stopAndSave();
+}
+
+int RecorderFrame::autoStopMinutes() const {
+    const int index = autoStopChoice_ ? autoStopChoice_->GetSelection() : 0;
+    return kAutoStopMinutes[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(kAutoStopMinutes.size()) - 1))];
+}
+
+void RecorderFrame::checkAutoStop() {
+    // مدة التسجيل الفعلية (بلا الإيقاف المؤقت)، وتنبيه قبل النهاية بدقيقة
+    const int minutes = autoStopMinutes();
+    if (minutes <= 0 || micChecking_ || !recorder_ || !recorder_->recording()) {
+        return;
+    }
+    const double elapsed = recorder_->elapsedSeconds();
+    const double limit = minutes * 60.0;
+    if (!autoStopWarned_ && minutes > 1 && elapsed >= limit - 60) {
+        autoStopWarned_ = true;
+        say(i18n_.t("recorder_auto_stop_warning"));
+    }
+    if (elapsed >= limit) {
+        autoStopReached_ = true;
         performStop();
     }
 }
@@ -780,6 +862,8 @@ void RecorderFrame::startRecording() {
         return;
     }
     marks_.clear();
+    autoStopWarned_ = false;
+    autoStopReached_ = false;
     pauseButton_->SetLabel(wxU8(i18n_.t("recorder_pause_button")));
     button_icons::setIcon(pauseButton_, "pause", false);
     setRecordingControls(true);
@@ -845,6 +929,10 @@ void RecorderFrame::performStop() {
     }
     std::string message = i18n_.format("recorder_announce_saved", {{"duration", formatElapsed(duration)},
                                                                    {"path", ump::paths::pathToUtf8(finalPath)}});
+    if (autoStopReached_) {
+        message = i18n_.t("recorder_auto_stop_done") + " " + message;
+        autoStopReached_ = false;
+    }
     if (recorder_->hadClipping()) {
         message += " " + i18n_.format("recorder_announce_clipping",
                                       {{"spots", i18n_.countPhrase("count_spots", recorder_->clipEvents())}});
@@ -865,6 +953,15 @@ void RecorderFrame::performStop() {
     marks_.clear();
     say(message);
     chime(settings_, false);
+    // بعد الحفظ: تشغيله أو فتحه في المحرر، إلا عند الخروج من البرنامج
+    const std::string saved = ump::paths::pathToUtf8(finalPath);
+    const int after = afterSaveChoice_ ? afterSaveChoice_->GetSelection() : 0;
+    if (!exiting_ && after > 0) {
+        const OpenFile& action = kAfterSave[static_cast<std::size_t>(after)] == "play" ? playFile_ : editFile_;
+        if (action) {
+            CallAfter([action, saved] { action(saved); });
+        }
+    }
     // الملف التالي باسم جديد
     outputPath_ = defaultRecordingPath(outputPath_.parent_path(), extension, i18n_.t("recorder_file_prefix"));
     const wxString path = wxU8(ump::paths::pathToUtf8(outputPath_));
