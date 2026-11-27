@@ -443,6 +443,35 @@ int main(int argc, char** argv) {
         editor::writeTags(copy4, values, "keep", cancel, i18n);
         tags = editor::readTags(copy4, i18n);
         check(tags.values["title"] == values["title"], "tags m4a");
+        // المحول ينقل البيانات والغلاف
+        const auto tagged = dir / "tagged.mp3";
+        fs::copy_file(mp3, tagged, fs::copy_options::overwrite_existing);
+        values["album"] = "Album";
+        editor::writeTags(tagged, values, coverArg, cancel, i18n);
+        for (const std::string ext : {".m4a", ".flac", ".ogg", ".opus", ".wav", ".mp3"}) {
+            const auto converted = dir / ("converted_tags" + ext);
+            convert(tagged, converted, ext, i18n);
+            const auto result = editor::readTags(converted, i18n);
+            check(result.values.at("title") == values["title"] && result.values.at("artist") == "Artist" &&
+                      result.values.at("album") == "Album",
+                  "converter keeps tags " + ext);
+            if (haveCover && (ext == ".m4a" || ext == ".flac" || ext == ".mp3")) {
+                check(result.hasCover, "converter keeps cover " + ext);
+            }
+            check(approx(editor::duration(converted, i18n), 30, 0.2), "converted length " + ext);
+        }
+        // وبجودة مختارة (إعادة ترميز لا نسخ)
+        {
+            converter::Job job;
+            job.input = tagged;
+            job.output = dir / "converted_tags_96.mp3";
+            job.extension = ".mp3";
+            job.audioBitrate = 96000;
+            converter::convertFile(job, {}, cancel, i18n);
+            const auto result = editor::readTags(job.output, i18n);
+            check(result.values.at("title") == values["title"] && (!haveCover || result.hasCover),
+                  "converter re-encode keeps tags and cover");
+        }
     }
     } catch (const std::exception& error) {
         std::cout << "EXCEPTION " << error.what() << std::endl;

@@ -14,6 +14,7 @@ extern "C" {
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 #include "app/logging.h"
 #include "app/paths.h"
@@ -177,13 +178,106 @@ private:
     bool started_ = false;
 };
 
+// ---------------------------------------------------------------- بيانات الملف والغلاف
+
+// صورة الغلاف داخل الملف (JPEG أو PNG)، أو لا شيء
+const AVStream* coverOf(const AVFormatContext* in) {
+    for (unsigned i = 0; i < in->nb_streams; ++i) {
+        const AVStream* stream = in->streams[i];
+        const auto id = stream->codecpar->codec_id;
+        if ((stream->disposition & AV_DISPOSITION_ATTACHED_PIC) && stream->attached_pic.size > 0 &&
+            (id == AV_CODEC_ID_MJPEG || id == AV_CODEC_ID_PNG)) {
+            return stream;
+        }
+    }
+    return nullptr;
+}
+
+// صيغ تحفظ الغلاف (والملف صوت فقط)
+bool coverFits(const Job& job, const std::string& container) {
+    static const std::set<std::string> containers = {"mp3", "flac", "mp4"};
+    return !job.video && containers.count(container) > 0;
+}
+
+// العنوان والفنان والألبوم وغيرها من الأصل. ogg وopus يحفظانها في مسار الصوت.
+void carryTags(const AVFormatContext* in, AVFormatContext* out, AVStream* outAudio) {
+    static const std::set<std::string> technical = {"encoder",  "major_brand", "minor_version", "compatible_brands",
+                                                    "handler_name", "vendor_id", "duration", "creation_time"};
+    std::map<std::string, std::string> merged;
+    const auto take = [&](const AVDictionary* dictionary) {
+        const AVDictionaryEntry* entry = nullptr;
+        while ((entry = av_dict_iterate(dictionary, entry))) {
+            std::string key = entry->key;
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!technical.count(key) && key.rfind("id3v2_priv", 0) != 0 && entry->value && *entry->value) {
+                merged.emplace(key, entry->value);
+            }
+        }
+    };
+    for (unsigned i = 0; i < in->nb_streams; ++i) {
+        if (in->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            take(in->streams[i]->metadata);
+            break;
+        }
+    }
+    take(in->metadata);
+    const std::string format = out->oformat && out->oformat->name ? out->oformat->name : "";
+    const bool inStream = outAudio && (format == "ogg" || format == "opus" || format == "oga" || format == "spx");
+    for (const auto& [key, value] : merged) {
+        av_dict_set(&out->metadata, key.c_str(), value.c_str(), 0);
+        if (inStream) {
+            av_dict_set(&outAudio->metadata, key.c_str(), value.c_str(), 0);
+        }
+    }
+}
+
+AVStream* addCover(const AVStream* cover, AVFormatContext* out) {
+    AVStream* stream = avformat_new_stream(out, nullptr);
+    if (!stream || avcodec_parameters_copy(stream->codecpar, cover->codecpar) < 0) {
+        return nullptr;
+    }
+    stream->codecpar->codec_tag = 0;
+    stream->disposition = AV_DISPOSITION_ATTACHED_PIC;
+    stream->time_base = AVRational{1, 90000};
+    // FFmpeg المبني بلا zlib لا يعرف أبعاد PNG: تُقرأ من رأس الصورة
+    const AVPacket& picture = cover->attached_pic;
+    if (stream->codecpar->width <= 0 && stream->codecpar->codec_id == AV_CODEC_ID_PNG && picture.size >= 24) {
+        const uint8_t* head = picture.data;
+        stream->codecpar->width = (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19];
+        stream->codecpar->height = (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23];
+    }
+    return stream;
+}
+
+// الغلاف قبل الصوت: mp3 ينتظر الصور قبل أن يكتب أي صوت
+void writeCover(Output& output, const AVStream* cover, AVStream* outCover) {
+    if (!cover || !outCover) {
+        return;
+    }
+    AVPacket* packet = av_packet_alloc();
+    if (av_packet_ref(packet, &cover->attached_pic) >= 0) {
+        packet->stream_index = outCover->index;
+        packet->pts = packet->dts = 0;
+        packet->pos = -1;
+        packet->flags |= AV_PKT_FLAG_KEY;
+        output.write(packet);
+    }
+    av_packet_free(&packet);
+}
+
+// m4a بالغلاف يحتاج مُخرج mp4 (ipod لا يكتب الصور)، والامتداد كما هو
+std::string containerFor(const Job& job, const std::string& container, const AVFormatContext* in) {
+    return container == "ipod" && !job.video && coverOf(in) ? "mp4" : container;
+}
+
 // ---------------------------------------------------------------- النسخ المباشر
 
 bool tryRemux(const Job& job, const std::string& container, const std::string& videoEncoder,
               const std::string& audioEncoder, const std::function<void(double)>& progress,
               const std::atomic<bool>& cancel) {
     Input input = openInput(job.input);
-    Output output(job.output, container);
+    const std::string muxer = containerFor(job, container, input.get());
+    Output output(job.output, muxer);
     std::map<int, AVStream*> mapping;
     for (unsigned i = 0; i < input->nb_streams; ++i) {
         const AVStream* stream = input->streams[i];
@@ -212,7 +306,17 @@ bool tryRemux(const Job& job, const std::string& container, const std::string& v
     if (mapping.empty()) {
         return false;
     }
+    AVStream* outAudio = nullptr;
+    for (const auto& [index, stream] : mapping) {
+        if (input->streams[index]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            outAudio = stream;
+        }
+    }
+    carryTags(input.get(), output.get(), outAudio);
+    const AVStream* cover = coverFits(job, muxer) ? coverOf(input.get()) : nullptr;
+    AVStream* outCover = cover ? addCover(cover, output.get()) : nullptr;
     output.begin();
+    writeCover(output, cover, outCover);
     const double total = durationOf(input.get());
     std::map<int, long long> firstPts;
     std::map<int, long long> lastDts;
@@ -320,7 +424,7 @@ void transcode(const Job& job, const std::string& container, const std::string& 
     }
     std::unique_ptr<Output> output;
     try {
-        output = std::make_unique<Output>(job.output, container);
+        output = std::make_unique<Output>(job.output, containerFor(job, container, input.get()));
     } catch (const Error& error) {
         throw Error(i18n.format("conv_err_create_output", {{"error", error.what()}}));
     }
@@ -509,7 +613,12 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         fifo = av_audio_fifo_alloc(context->sample_fmt, context->ch_layout.nb_channels, 4096);
     }
 
+    carryTags(input.get(), output->get(), audio.stream);
+    const std::string muxer = output->get()->oformat->name ? output->get()->oformat->name : "";
+    const AVStream* cover = coverFits(job, muxer) ? coverOf(input.get()) : nullptr;
+    AVStream* outCover = cover ? addCover(cover, output->get()) : nullptr;
     output->begin();
+    writeCover(*output, cover, outCover);
     const double total = durationOf(input.get());
     long long videoIndexOut = 0;
     double nextVideoTime = 0;
