@@ -240,6 +240,13 @@ MediaEditorFrame::MediaEditorFrame(const ump::I18n& i18n, ump::Settings& setting
     SetIcon(wxIcon(wxT("IDI_APP_ICON"), wxBITMAP_TYPE_ICO_RESOURCE));
     buildUi();
     Bind(wxEVT_CHAR_HOOK, &MediaEditorFrame::onPlayerKey, this);
+    // Ctrl+Enter مسرّع: وإلا ضغط الزر الذي عليه التركيز قبل أن يصل إلى onPlayerKey
+    const int runId = wxWindow::NewControlId();
+    wxAcceleratorEntry run[2];
+    run[0].Set(wxACCEL_CTRL, WXK_RETURN, runId);
+    run[1].Set(wxACCEL_CTRL, WXK_NUMPAD_ENTER, runId);
+    SetAcceleratorTable(wxAcceleratorTable(2, run));
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { start(); }, runId);
     Bind(wxEVT_CLOSE_WINDOW, &MediaEditorFrame::onClose, this);
 }
 
@@ -999,7 +1006,11 @@ void MediaEditorFrame::onOperationChosen(int tab) {
     if (index < 0) {
         return;
     }
-    books_[static_cast<std::size_t>(tab)]->SetSelection(static_cast<size_t>(index));
+    // التركيز يبقى في قائمة العملية: تبديل الصفحة ينقله إليها وإلا
+    wxChoice* choice = operationChoices_[static_cast<std::size_t>(tab)];
+    books_[static_cast<std::size_t>(tab)]->ChangeSelection(static_cast<size_t>(index));
+    choice->SetFocus();
+    CallAfter([choice] { choice->SetFocus(); });
     settings_.setNumber(("editor_last_operation_" + std::to_string(tab)).c_str(), index);
     settings_.save();
     updateRunLabel();
