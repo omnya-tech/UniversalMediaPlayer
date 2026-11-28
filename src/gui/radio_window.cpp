@@ -613,15 +613,20 @@ std::string RadioWindow::selectedKind() const {
     return index >= 0 && index < static_cast<int>(kinds.size()) ? kinds[static_cast<std::size_t>(index)] : "all";
 }
 
+// المجال والبلد معًا: مع بلد بعينه تُحمَّل محطات البلد ويُصفّى المجال منها على
+// الجهاز، ومع «كل البلاد» يُطلب المجال من الدليل كله.
 std::string RadioWindow::currentCode() const {
     const std::string category = selectedCategory();
-    return category.empty() ? selectedCountry() : ump::radio_categories::categoryKey(category);
+    const std::string country = selectedCountry();
+    if (!category.empty() && country == ump::RadioLibrary::kWorld) {
+        return ump::radio_categories::categoryKey(category);
+    }
+    return country;
 }
 
 void RadioWindow::syncFilterControls() {
-    const bool byCountry = selectedCategory().empty();
-    countryChoice_->Enable(byCountry);
-    kindChoice_->Enable(byCountry);
+    countryChoice_->Enable(true);
+    kindChoice_->Enable(true);
 }
 
 void RadioWindow::refreshCountryListInBackground() {
@@ -720,9 +725,17 @@ void RadioWindow::fillStations(const std::string& code, const std::string& selec
     const auto* previous = selected(directory_);
     const std::string wanted = !selectUuid.empty() ? selectUuid : (previous ? previous->uuid : std::string());
     auto stations = library_.stations(code);
-    const auto* category = ump::radio_categories::keyCategory(code);
+    const std::string categoryId = selectedCategory();
+    if (!categoryId.empty() && !ump::radio_categories::keyCategory(code)) {
+        const auto* category = ump::radio_categories::keyCategory(ump::radio_categories::categoryKey(categoryId));
+        if (category) {
+            stations.erase(std::remove_if(stations.begin(), stations.end(),
+                                          [&](const auto& s) { return !ump::radio_categories::inCategory(s, *category); }),
+                           stations.end());
+        }
+    }
     const std::string kind = selectedKind();
-    if (!category && kind != "all") {
+    if (kind != "all") {
         stations.erase(std::remove_if(stations.begin(), stations.end(),
                                       [&](const auto& s) { return !ump::radio_categories::ofKind(s, kind); }),
                        stations.end());
@@ -837,6 +850,10 @@ void RadioWindow::showResults(int token, bool failed, const std::vector<ump::Rad
         return;
     }
     results_.stations = stations;
+    // كالدليل: التقليدية، ثم البقية، ثم محطات القرّاء، مع بقاء ترتيب المطابقة داخل كلٍّ
+    std::stable_sort(results_.stations.begin(), results_.stations.end(), [](const auto& a, const auto& b) {
+        return ump::radio_categories::listingTier(a) < ump::radio_categories::listingTier(b);
+    });
     wxArrayString labels;
     for (const auto& station : results_.stations) {
         labels.Add(wxU8(label(results_, station)));

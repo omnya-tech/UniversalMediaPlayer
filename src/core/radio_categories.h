@@ -29,7 +29,7 @@ bool isTraditional(const RadioStation& station);
 // درجة المحطة في ترتيب الدليل: 0 التقليدية، و1 بقية المحطات، و2 محطات القرّاء
 // والقنوات الشخصية على شبكات الإنترنت (qurango وmp3quran وOmniRadio).
 int listingTier(const RadioStation& station);
-// «all» و«official» و«private».
+// «all»، و«traditional» للإذاعات التقليدية، و«personal» لمحطات القرّاء والقنوات الشخصية.
 const std::vector<std::string>& kinds();
 bool ofKind(const RadioStation& station, const std::string& kind);
 

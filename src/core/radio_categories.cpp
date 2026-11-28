@@ -141,6 +141,17 @@ bool inCategory(const RadioStation& station, const Category& category) {
             return true;
         }
     }
+    if (category.id == "quran") {
+        // شبكتا القرّاء: محطاتهما تلاوات وإن خلت من الوسوم («إذاعة مشاري العفاسي»)
+        const std::string host = radio_links::urlHost(station.url);
+        for (const std::string domain : {"qurango.net", "mp3quran.net"}) {
+            if (host == domain || (host.size() > domain.size() &&
+                                   host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
+                                   host[host.size() - domain.size() - 1] == '.')) {
+                return true;
+            }
+        }
+    }
     return std::find(category.collections.begin(), category.collections.end(), station.source) !=
            category.collections.end();
 }
@@ -206,16 +217,16 @@ bool isTraditional(const RadioStation& station) {
 }
 
 const std::vector<std::string>& kinds() {
-    static const std::vector<std::string> list = {"all", "official", "private"};
+    static const std::vector<std::string> list = {"all", "traditional", "personal"};
     return list;
 }
 
 bool ofKind(const RadioStation& station, const std::string& kind) {
-    if (kind == "official") {
-        return isOfficial(station);
+    if (kind == "traditional") {
+        return listingTier(station) == 0;
     }
-    if (kind == "private") {
-        return !isOfficial(station);
+    if (kind == "personal") {
+        return listingTier(station) == 2;
     }
     return true;
 }
