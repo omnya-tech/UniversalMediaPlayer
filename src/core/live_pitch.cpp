@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cwctype>
 #include <deque>
 #include <mutex>
@@ -94,6 +95,8 @@ struct LivePitch::Impl {
     std::atomic<bool> keepFormants{true};
     std::atomic<bool> changed{true};
     std::atomic<bool> paused{false};
+    std::atomic<double> gainDb{0};
+    float limiterGain = 1.0f;  // في خيط المعالجة وحده
     std::atomic<float> level{1.0f};
     std::atomic<bool> muted{false};
 
@@ -174,9 +177,20 @@ void LivePitch::Impl::work() {
                 out[static_cast<std::size_t>(c)].assign(kChunk, 0.0f);
             }
             stretch.process(in, static_cast<int>(kChunk), out, static_cast<int>(kChunk));
+            // الرفع ثم المحدد: سقف 0.97، يهبط فورًا عند القمة ويعود في نحو 80 م.ث
+            const double db = gainDb.load();
+            const float gain = static_cast<float>(std::pow(10.0, db / 20.0));
+            const float release = 1.0f - std::exp(-1.0f / (0.08f * kRate));
             for (std::size_t i = 0; i < kChunk; ++i) {
+                float peak = 0.0f;
                 for (int c = 0; c < kChannels; ++c) {
-                    processed[i * kChannels + static_cast<std::size_t>(c)] = out[static_cast<std::size_t>(c)][i];
+                    peak = std::max(peak, std::abs(out[static_cast<std::size_t>(c)][i] * gain));
+                }
+                const float wanted = peak > 0.97f ? 0.97f / peak : 1.0f;
+                limiterGain = wanted < limiterGain ? wanted : limiterGain + (wanted - limiterGain) * release;
+                for (int c = 0; c < kChannels; ++c) {
+                    processed[i * kChannels + static_cast<std::size_t>(c)] =
+                        out[static_cast<std::size_t>(c)][i] * gain * limiterGain;
                 }
             }
         }
@@ -268,6 +282,8 @@ double LivePitch::heardSeconds() const {
 }
 
 bool LivePitch::ready() const { return audio_devices::initialize() && Pa_GetDefaultOutputDevice() >= 0; }
+
+void LivePitch::setGain(double decibels) { impl_->gainDb = decibels; }
 
 void LivePitch::setPitch(double semitones, bool keepFormants) {
     if (impl_->semitones.load() != semitones || impl_->keepFormants.load() != keepFormants) {

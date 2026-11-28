@@ -51,6 +51,7 @@ public:
 
     // الترقيق والتضخيم على ما يُسمع الآن، بلا انقطاع (0: كما هو)
     void setLivePitch(double semitones, bool keepFormants);
+    void setLiveGain(double decibels);
 
     void togglePlayPause();
     double seekRelative(double delta);

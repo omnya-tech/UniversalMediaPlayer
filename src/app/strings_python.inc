@@ -423,7 +423,7 @@
 {"editor_pitch_down", "تضخيم: درجة {count}", "Deeper: step {count}"},
 {"editor_pitch_keep_formants", "حفظ طابع الصوت مع الترقيق والتضخيم (لا يصير رفيعًا كالطفل ولا غليظًا)", "Keep the voice character when raising or lowering the pitch (no childlike or heavy voice)"},
 {"editor_pitch_label", "طبقة الصوت (والسرعة كما هي)", "Voice pitch (speed unchanged)"},
-{"editor_pitch_live_hint", "الترقيق والتضخيم يُسمعان في الحال: شغّل الملف بـ Ctrl+P وغيّر الدرجة أو خانة الطابع وأنت تسمع، ثم Ctrl+Enter للتنفيذ على الملف كله مع بقية التحسينات.", "Pitch changes are heard right away: play the file with Ctrl+P and change the step or the character box while you listen, then Ctrl+Enter applies it to the whole file with the other improvements."},
+{"editor_pitch_live_hint", "الترقيق والتضخيم ورفع الصوت وخفضه تُسمع في الحال: شغّل الملف بـ Ctrl+P وغيّرها أو خانة الطابع وأنت تسمع، ثم Ctrl+Enter للتنفيذ على الملف كله مع بقية التحسينات.", "Pitch and volume changes are heard right away: play the file with Ctrl+P and change them or the character box while you listen, then Ctrl+Enter applies it to the whole file with the other improvements."},
 {"editor_pitch_none", "بلا تغيير", "No change"},
 {"editor_pitch_up", "ترقيق: درجة {count}", "Higher: step {count}"},
 {"editor_play_pause", "تشغيل / إيقاف مؤقت (Ctrl+P)", "Play / Pause (Ctrl+P)"},

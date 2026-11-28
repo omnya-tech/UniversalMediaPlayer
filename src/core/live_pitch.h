@@ -23,6 +23,9 @@ public:
     // يفتح جهاز الصوت (من خيط النافذة، قبل التشغيل). false: تعذّر فتحه.
     bool start();
     void setPitch(double semitones, bool keepFormants);
+    // رفع الصوت أو خفضه بالديسيبل على ما يُسمع، ومحدد يمنع التشوّه عند الرفع
+    // (كما يُحفظ الملف: volume ثم alimiter)
+    void setGain(double decibels);
     // ما بين ما يُسمع الآن وموضع VLC: تأخير المكتبة وما ينتظر في المخزن
     double latencySeconds() const;
     // ما خرج فعلًا إلى الجهاز منذ آخر قفزة أو فتح، بالثواني (للسجل)

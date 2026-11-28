@@ -93,6 +93,12 @@ std::optional<double> EditorPlayer::position() const {
     return std::max(0.0, heard);
 }
 
+void EditorPlayer::setLiveGain(double decibels) {
+    if (live_) {
+        live_->setGain(decibels);
+    }
+}
+
 void EditorPlayer::setLivePitch(double semitones, bool keepFormants) {
     if (live_) {
         live_->setPitch(semitones, keepFormants);

@@ -36,7 +36,9 @@ const std::vector<double> kMinSilenceSeconds = {0.5, 1, 2, 3, 5};
 const std::vector<int> kPaddingMilliseconds = {100, 200, 300, 500};
 const std::vector<std::optional<double>> kSilenceThresholds = {std::nullopt, -50.0, -40.0, -30.0};
 const std::vector<std::string> kCleanLevels = {"off", "clean", "denoise"};
-const std::vector<int> kGainSteps = {-12, -9, -6, -3, 0, 3, 6, 9, 12};
+// من خفض 20 ديسيبل إلى رفع 20 بخطوة 2
+const std::vector<int> kGainSteps = {-20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0,
+                                     2,   4,   6,   8,   10,  12,  14,  16,  18,  20};
 const std::vector<int> kFadeSeconds = {0, 1, 2, 3, 5, 10};
 const std::vector<std::string> kChapterModes = {"split", "from_bookmarks"};
 // الترقيق والتضخيم بأنصاف درجات (12 نصف درجة = ديوان)
@@ -764,7 +766,11 @@ wxPanel* MediaEditorFrame::buildEnhancePage() {
                             : i18n_.format(db > 0 ? "editor_gain_up" : "editor_gain_down",
                                            {{"db", std::to_string(std::abs(db))}}));
     }
-    enhanceGain_ = choiceRow(page, sizer, "editor_enhance_gain_label", gains, 4);
+    enhanceGain_ = choiceRow(page, sizer, "editor_enhance_gain_label", gains, 10);
+    enhanceGain_->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
+        applyLivePitch();
+        event.Skip();
+    });
     std::vector<std::string> fades;
     for (const int seconds : kFadeSeconds) {
         fades.push_back(!seconds ? i18n_.t("editor_fade_none") : i18n_.countPhrase("count_seconds", seconds));
@@ -1148,14 +1154,17 @@ ump::editor::EnhanceOptions MediaEditorFrame::enhanceOptions() const {
 void MediaEditorFrame::applyLivePitch() {
     // الطبقة على ما يُسمع في صفحة التحسين وحدها، ولملف الصفحة نفسه
     double semitones = 0;
+    double gain = 0;
     bool keep = true;
-    if (enhancePitch_ && enhanceFormants_) {
+    if (enhancePitch_ && enhanceFormants_ && enhanceGain_) {
         keep = enhanceFormants_->GetValue();
         if (currentPage() == kEnhance && !enhanceFile_.path.empty() && sameFile(player_->currentPath(), enhanceFile_.path)) {
             semitones = kPitchSteps[static_cast<std::size_t>(std::max(0, enhancePitch_->GetSelection()))];
+            gain = kGainSteps[static_cast<std::size_t>(std::max(0, enhanceGain_->GetSelection()))];
         }
     }
     player_->setLivePitch(semitones, keep);
+    player_->setLiveGain(gain);
 }
 
 // ---------------------------------------------------------------- مكان الحفظ والاختصارات الشبحية
