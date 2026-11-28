@@ -136,40 +136,6 @@ void LevelMeter::onPaint(wxPaintEvent&) {
     }
 }
 
-// ===================================================================== الاختصارات المرسومة
-
-ShortcutStrip::ShortcutStrip(wxWindow* parent)
-    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE) {
-    SetBackgroundStyle(wxBG_STYLE_PAINT);
-    SetMinSize(wxSize(-1, 22));
-    Bind(wxEVT_PAINT, &ShortcutStrip::onPaint, this);
-}
-
-void ShortcutStrip::setLines(const std::vector<wxString>& lines) {
-    if (lines == lines_) {
-        return;
-    }
-    lines_ = lines;
-    SetMinSize(wxSize(-1, 6 + 18 * static_cast<int>(std::max<std::size_t>(1, lines_.size()))));
-    GetParent()->Layout();
-    Refresh();
-}
-
-void ShortcutStrip::onPaint(wxPaintEvent&) {
-    wxAutoBufferedPaintDC dc(this);
-    dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
-    dc.Clear();
-    dc.SetFont(wxFont(9, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL));
-    dc.SetTextForeground(wxColour(176, 190, 210));
-    const wxSize size = GetClientSize();
-    int y = 3;
-    for (const auto& line : lines_) {
-        const wxSize extent = dc.GetTextExtent(line);
-        dc.DrawText(line, (size.x - extent.x) / 2, y);
-        y += 18;
-    }
-}
-
 // ===================================================================== النافذة
 
 RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Announce announce)

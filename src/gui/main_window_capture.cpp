@@ -20,6 +20,7 @@
 #include "core/formats.h"
 #include "gui/dialogs.h"
 #include "gui/main_window.h"
+#include "gui/radio_window.h"
 #include "gui/radio_tracker_dialog.h"
 #include "gui/timeshift_dialog.h"
 
@@ -592,42 +593,49 @@ void MainWindow::convertRecording(const fs::path& path, const std::string& name)
     }).detach();
 }
 
-void MainWindow::showRadioRecordings() {
-    // التسجيلات الجارية: اختيار واحد يوقفه، أو «إيقاف الكل»
-    if (recordings_.empty()) {
-        announce(i18n_.t("radio_recordings_none"), {}, true);
-        return;
-    }
-    std::vector<std::string> urls;
-    wxArrayString choices;
+void MainWindow::showRadioRecordings() { showRadioWindow(RadioWindow::kRecord); }
+
+std::vector<std::pair<std::string, std::string>> MainWindow::radioActiveRecordings() {
+    std::vector<std::pair<std::string, std::string>> result;
     const double now = nowSeconds();
     for (const auto& [url, recording] : recordings_) {
-        urls.push_back(url);
         const double started = recording.capture->startedAt();
-        choices.Add(wxU8(i18n_.format("radio_recordings_item",
-                                      {{"name", recording.name}, {"duration", formatClock(now - (started > 0 ? started : now))}})));
+        result.emplace_back(url, i18n_.format("radio_recordings_item",
+                                              {{"name", recording.name}, {"duration", formatClock(now - (started > 0 ? started : now))}}));
     }
-    if (urls.size() > 1) {
-        choices.Add(wxU8(i18n_.t("radio_recordings_stop_all")));
+    return result;
+}
+
+fs::path MainWindow::radioRecordingsDir() {
+    // المجلد نفسه بلا مجلد المحطة: كل التسجيلات تحته
+    std::string folder = settings_.text("radio_recordings_folder", "");
+    fs::path path = ump::paths::pathFromUtf8(folder);
+    if (folder.empty() || !path.is_absolute()) {
+        path = ump::paths::pathFromUtf8(defaultRecorderFolder(settings_));
     }
-    int index = -1;
-    {
-        wxSingleChoiceDialog dialog(this, wxU8(i18n_.t("radio_recordings_prompt")),
-                                    wxU8(i18n_.t("radio_recordings_title")), choices);
-        if (dialog.ShowModal() != wxID_OK) {
-            SetFocus();
-            return;
+    return path;
+}
+
+RadioHost::NowPlaying MainWindow::radioNowPlaying() const {
+    NowPlaying now;
+    now.url = liveUrl();
+    // أُوقفت: الرابط يبقى في المشغّل لكن لا شيء يُسمع
+    const bool active = state_ == ump::PlayerState::Playing || state_ == ump::PlayerState::Opening ||
+                        state_ == ump::PlayerState::Buffering || state_ == ump::PlayerState::Paused;
+    if (now.url.empty() || !active) {
+        now.url.clear();
+        return now;
+    }
+    now.station = timeshift_ ? timeshift_->name : hostDisplayName(now.url);
+    now.title = lastStreamTitle_;
+    now.recording = recordings_.count(now.url) > 0;
+    if (timeshift_) {
+        auto* self = const_cast<MainWindow*>(this);
+        if (const auto start = currentSegmentStart()) {
+            now.behind = std::max(0.0, nowSeconds() - (*start + self->effectivePosition()));
         }
-        index = dialog.GetSelection();
     }
-    SetFocus();
-    if (index >= static_cast<int>(urls.size())) {
-        for (const auto& url : urls) {
-            stopRadioRecording(url);
-        }
-    } else if (index >= 0) {
-        stopRadioRecording(urls[static_cast<std::size_t>(index)]);
-    }
+    return now;
 }
 
 void MainWindow::syncRecordingMenu() {

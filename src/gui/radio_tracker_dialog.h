@@ -2,6 +2,7 @@
 
 #include <wx/wx.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,10 +15,13 @@
 // التلقائي، واستبدال التالف، و«افحص الآن»، وتقرير آخر فحص في خانة نص،
 // والاقتراحات، والبحث في الأدلة لإضافة محطة. الفحص نفسه في النافذة الرئيسية،
 // فإغلاق هذه النافذة لا يوقفه.
-class RadioTrackerDialog : public wxDialog {
+// تبويب «صحة الروابط» في نافذة الراديو.
+class RadioTrackerPanel : public wxPanel {
 public:
-    RadioTrackerDialog(wxWindow* parent, RadioHost& host);
-    ~RadioTrackerDialog() override;
+    RadioTrackerPanel(wxWindow* parent, RadioHost& host);
+    ~RadioTrackerPanel() override;
+    // أول ما يصل إليه التركيز عند فتح التبويب
+    void focusFirst();
 
     // مراحل الفحص من النافذة الرئيسية: links وreplacements وcountries وdone وfailed.
     void onProgress(const std::string& stage);
@@ -70,9 +74,13 @@ std::string defaultRecorderFolder(const ump::Settings& settings);
 
 // نافذة «إعدادات الراديو» (gui/radio_settings_dialog.py) بتبويباتها الخمسة.
 // لا يُحفظ شيء إلا بـ «حفظ».
-class RadioSettingsDialog : public wxDialog {
+// تبويب «الإعدادات» في نافذة الراديو: لا يُحفظ شيء إلا بـ «حفظ»، ثم onSaved
+// بهل يعمل الراديو.
+class RadioSettingsPanel : public wxPanel {
 public:
-    RadioSettingsDialog(wxWindow* parent, ump::Settings& settings, const ump::I18n& i18n);
+    RadioSettingsPanel(wxWindow* parent, ump::Settings& settings, const ump::I18n& i18n,
+                       std::function<void(bool)> onSaved);
+    void focusFirst();
     // يحفظ كل ما في النافذة، ويرجع هل يعمل الراديو.
     bool applyToSettings();
 
@@ -93,7 +101,9 @@ private:
 
     ump::Settings& settings_;
     const ump::I18n& i18n_;
+    std::function<void(bool)> onSaved_;
     wxNotebook* notebook_ = nullptr;
+    wxCheckBox* playOnSelectCheck_ = nullptr;
     std::string customFolder_;
     std::vector<std::string> formats_;
     std::vector<long long> bitrateValues_;

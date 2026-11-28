@@ -259,6 +259,26 @@ void RadioLibrary::setFavorite(const std::string& uuid, bool favorite) {
     list = kept;
 }
 
+int RadioLibrary::moveFavorite(const std::string& uuid, int step) {
+    Lock lock(mutex_);
+    auto& list = data_["favorites"];
+    if (!list.is_array()) {
+        return -1;
+    }
+    int index = -1;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (list[i].is_string() && list[i].get<std::string>() == uuid) {
+            index = static_cast<int>(i);
+        }
+    }
+    const int target = index + step;
+    if (index < 0 || target < 0 || target >= static_cast<int>(list.size())) {
+        return index;
+    }
+    std::swap(list[static_cast<std::size_t>(index)], list[static_cast<std::size_t>(target)]);
+    return target;
+}
+
 std::size_t RadioLibrary::add(const std::vector<RadioStation>& stations, bool force,
                               std::vector<RadioStation>* addedStations) {
     Lock lock(mutex_);

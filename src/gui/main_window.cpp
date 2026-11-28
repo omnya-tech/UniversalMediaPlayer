@@ -38,6 +38,7 @@
 #include "core/formats.h"
 #include "gui/converter_dialog.h"
 #include "gui/media_editor_dialog.h"
+#include "gui/radio_window.h"
 #include "gui/recorder_dialog.h"
 #include "gui/editor_hotkeys.h"
 #include "core/media_probe.h"
@@ -798,26 +799,24 @@ void MainWindow::buildMenu() {
         addItem(radioMenu, t("menu_radio_enabled"), nullptr, [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
             ->Check(true);
         radioMenu->AppendSeparator();
-        addItem(radioMenu, t("menu_radio_directory"), "radio", radioGuard([this] { showRadioDialog(); }));
+        // نافذة الراديو الواحدة، وما تحتاجه وأنت تسمع
+        addItem(radioMenu, t("menu_radio_open"), "radio", radioGuard([this] { showRadioDialog(); }));
         addItem(radioMenu, t("menu_radio_search"), "radio_search", radioGuard([this] { showRadioSearch(); }));
-        addItem(radioMenu, t("menu_radio_tracker"), nullptr, radioGuard([this] { radioOpenTracker(); }));
-        addItem(radioMenu, t("menu_radio_settings"), nullptr, [this] { showRadioSettings(); });
+        radioMenu->AppendSeparator();
         addItem(radioMenu, t("menu_radio_stop"), "radio_stop", radioGuard([this] { stopRadio(); }));
         addItem(radioMenu, t("menu_radio_copy_link"), "radio_copy_link",
                 radioGuard([this] { copyRadioLink(); }));
-        addItem(radioMenu, t("menu_favorite_next"), "favorite_next",
-                radioGuard([this] { cycleFavorite(1); }));
-        addItem(radioMenu, t("menu_favorite_previous"), "favorite_previous",
+        addItem(radioMenu, t("menu_station_next"), "favorite_next", radioGuard([this] { cycleFavorite(1); }));
+        addItem(radioMenu, t("menu_station_previous"), "favorite_previous",
                 radioGuard([this] { cycleFavorite(-1); }));
         radioMenu->AppendSeparator();
-        addItem(radioMenu, t("menu_timeshift"), "timeshift", radioGuard([this] { showTimeshiftDialog(); }));
-        addItem(radioMenu, t("menu_go_live"), nullptr, radioGuard([this] { timeshiftGoLive(); }));
         radioRecordItem_ = addItem(radioMenu, t("menu_radio_record"), "radio_record",
                                    radioGuard([this] { toggleRadioRecording(); }), wxITEM_CHECK);
-        addItem(radioMenu, t("menu_radio_recordings"), "radio_recordings",
-                radioGuard([this] { showRadioRecordings(); }));
         addItem(radioMenu, t("menu_save_past"), "save_past", radioGuard([this] { onSavePast(); }));
-        addItem(radioMenu, t("menu_radio_schedules"), nullptr, radioGuard([this] { showSchedules(); }));
+        addItem(radioMenu, t("menu_timeshift"), "timeshift", radioGuard([this] { showTimeshiftDialog(); }));
+        addItem(radioMenu, t("menu_go_live"), "go_live", radioGuard([this] { timeshiftGoLive(); }));
+        addItem(radioMenu, t("menu_radio_recordings"), "radio_recordings",
+                radioGuard([this] { showRadioWindow(RadioWindow::kRecord); }));
         radioMenu->AppendSeparator();
         // «ما يُذاع الآن» لأي بث، فلا يتبع تشغيل الراديو.
         addItem(radioMenu, t("menu_stream_title"), "stream_title", [this] { announceStreamTitle(); });
@@ -3299,16 +3298,31 @@ void MainWindow::playRadioStation(const ump::RadioStation& station,
         stationRing_ = ring;
     }
     entryTitles_[station.url] = station.name;
+    radioRequestedUrl_ = station.url;
+    ump::logging::info("تشغيل محطة: " + station.name + " (" + std::to_string(stationRing_.size()) + " في قائمتها)");
     openStream(station.url);
     // radio-browser يطلب أن يُبلَّغ بالتشغيل؛ في الخلفية، وفشله لا يهم
     std::thread([uuid = station.uuid] { ump::radio_sources::reportClick(uuid); }).detach();
+}
+
+int MainWindow::ringIndexOf(const std::vector<ump::RadioStation>& ring) const {
+    // المسموعة في القائمة: برابطها الآن، أو برابطها كما اختيرت
+    const std::string playing = liveUrl();
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        if (ring[i].url == playing || (!radioRequestedUrl_.empty() && ring[i].url == radioRequestedUrl_)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 std::vector<ump::RadioStation> MainWindow::stationRingFor(const std::string& url) {
     // القائمة التي شُغّلت منها المحطة، وإلا المفضلة إن كانت منها، وإلا محطات
     // بلدها أو مجموعتها في «محطاتي». فارغة لو ليست من محطاتي.
     const auto has = [&](const std::vector<ump::RadioStation>& list) {
-        return std::any_of(list.begin(), list.end(), [&](const auto& s) { return s.url == url; });
+        return std::any_of(list.begin(), list.end(), [&](const auto& s) {
+            return s.url == url || (!radioRequestedUrl_.empty() && s.url == radioRequestedUrl_);
+        });
     };
     if (has(stationRing_)) {
         return stationRing_;
@@ -3347,12 +3361,7 @@ bool MainWindow::cycleStation(int step) {
         return true;
     }
     const int count = static_cast<int>(ring.size());
-    int index = -1;
-    for (int i = 0; i < count; ++i) {
-        if (ring[static_cast<std::size_t>(i)].url == url) {
-            index = i;
-        }
-    }
+    int index = ringIndexOf(ring);
     index = index >= 0 ? ((index + step) % count + count) % count : (step > 0 ? 0 : count - 1);
     const auto station = ring[static_cast<std::size_t>(index)];
     announce(i18n_.format("station_position", {{"number", std::to_string(index + 1)},
@@ -3364,20 +3373,35 @@ bool MainWindow::cycleStation(int step) {
 }
 
 void MainWindow::cycleFavorite(int step) {
-    // المفضلة التالية أو السابقة بلا فتح نافذة الراديو.
+    // التالية أو السابقة في القائمة التي شُغّلت منها المحطة (نتائج بحث، محطات
+    // بلد...)، وإلا في المفضلة
+    const std::string playing = liveUrl();
+    if (!playing.empty()) {
+        const auto ring = stationRingFor(playing);
+        if (ring.size() > 1) {
+            int index = ringIndexOf(ring);
+            const int count = static_cast<int>(ring.size());
+            ump::logging::info("المحطة التالية أو السابقة: مكان المسموعة " + std::to_string(index) + " من " +
+                               std::to_string(count));
+            if (index >= 0) {
+                index = ((index + step) % count + count) % count;
+                const auto station = ring[static_cast<std::size_t>(index)];
+                announce(i18n_.format("station_position", {{"number", std::to_string(index + 1)},
+                                                           {"total", std::to_string(count)},
+                                                           {"name", station.name}}),
+                         {}, true);
+                playRadioStation(station, ring);
+                return;
+            }
+        }
+    }
     const auto favorites = radioLibrary().favorites();
     if (favorites.empty()) {
         announce(i18n_.t("favorite_none"), {}, true);
         return;
     }
     const int count = static_cast<int>(favorites.size());
-    const std::string current = liveUrl();
-    int index = -1;
-    for (int i = 0; i < count; ++i) {
-        if (favorites[static_cast<std::size_t>(i)].url == current) {
-            index = i;
-        }
-    }
+    int index = ringIndexOf(favorites);
     index = index >= 0 ? ((index + step) % count + count) % count : (step > 0 ? 0 : count - 1);
     const auto station = favorites[static_cast<std::size_t>(index)];
     announce(i18n_.format("favorite_position", {{"number", std::to_string(index + 1)},
@@ -3419,35 +3443,11 @@ void MainWindow::copyLink(const std::string& url, const std::string& name) {
 }
 
 bool MainWindow::showRadioSettings() {
-    bool enabled = radioEnabled();
-    {
-        RadioSettingsDialog dialog(this, settings_, i18n_);
-        if (dialog.ShowModal() != wxID_OK) {
-            SetFocus();
-            return false;
-        }
-        enabled = dialog.applyToSettings();
-    }
-    // ما يتغير فورًا بعد الحفظ
-    configureRadioSources();
-    updateWindowTitle();
-    setRadioEnabled(enabled, false);
-    if (radioEnabled()) {
-        startBackgroundCaptures();
-    }
-    announce(i18n_.t("radio_settings_saved"), {}, true);
-    SetFocus();
+    showRadioWindow(RadioWindow::kSettings);
     return true;
 }
 
-void MainWindow::radioOpenTracker() {
-    configureRadioSources();
-    {
-        RadioTrackerDialog dialog(this, *this);
-        dialog.ShowModal();
-    }
-    SetFocus();
-}
+void MainWindow::radioOpenTracker() { showRadioWindow(RadioWindow::kHealth); }
 
 void MainWindow::radioCheckIfDue(bool atStartup) {
     if (closing_ || radioCheckRunning_ || !radioEnabled()) {
@@ -3544,22 +3544,50 @@ void MainWindow::configureRadioSources() {
                                   settings_.text("radio_link_preference", "stable"));
 }
 
-void MainWindow::showRadioDialog() {
+void MainWindow::showRadioWindow(int tab, int browseMode) {
     configureRadioSources();
     {
-        RadioDialog dialog(this, *this);
-        dialog.ShowModal();
+        RadioWindow window(this, *this, tab, browseMode);
+        window.ShowModal();
     }
     SetFocus();
 }
 
-void MainWindow::showRadioSearch() {
+void MainWindow::showRadioDialog() { showRadioWindow(RadioWindow::kMine); }
+
+void MainWindow::showRadioSearch() { showRadioWindow(RadioWindow::kBrowse, RadioWindow::kSearch); }
+
+void MainWindow::radioSettingsSaved(bool enabled) {
+    // ما يتغير فورًا بعد حفظ إعدادات الراديو من تبويبها
     configureRadioSources();
-    {
-        RadioSearchDialog dialog(this, *this);
-        dialog.ShowModal();
+    updateWindowTitle();
+    setRadioEnabled(enabled, false);
+    if (radioEnabled()) {
+        startBackgroundCaptures();
     }
-    SetFocus();
+    announce(i18n_.t("radio_settings_saved"), {}, true);
+}
+
+std::vector<ump::RadioStation> MainWindow::radioRecent() {
+    // آخر المحطات في سجل الاستماع، الأحدث أولًا، بلا تكرار
+    std::vector<ump::RadioStation> result;
+    std::set<std::string> seen;
+    auto& library = radioLibrary();
+    for (const auto& entry : history_.newestFirst()) {
+        if (!entry.stream || !seen.insert(entry.path).second) {
+            continue;
+        }
+        ump::RadioStation station;
+        if (!library.findByUrl(entry.path, &station)) {
+            station.url = entry.path;
+            station.name = entry.title.empty() ? hostDisplayName(entry.path) : entry.title;
+        }
+        result.push_back(station);
+        if (result.size() >= 15) {
+            break;
+        }
+    }
+    return result;
 }
 
 void MainWindow::pollStreamTitle() {

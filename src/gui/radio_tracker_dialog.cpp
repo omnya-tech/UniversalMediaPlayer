@@ -103,9 +103,8 @@ std::string durationText(const ump::I18n& i18n, int minutes) {
 
 // ===================================================================== المتتبع
 
-RadioTrackerDialog::RadioTrackerDialog(wxWindow* parent, RadioHost& host)
-    : wxDialog(parent, wxID_ANY, wxU8(host.radioI18n().t("tracker_dialog_title")), wxDefaultPosition, wxDefaultSize,
-               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+RadioTrackerPanel::RadioTrackerPanel(wxWindow* parent, RadioHost& host)
+    : wxPanel(parent),
       host_(host),
       i18n_(host.radioI18n()),
       settings_(host.radioSettings()),
@@ -168,18 +167,13 @@ RadioTrackerDialog::RadioTrackerDialog(wxWindow* parent, RadioHost& host)
     row->Add(addButton_, 0, wxRIGHT, 6);
     row->Add(tryResultButton_, 0);
     sizer->Add(row, 0, wxLEFT | wxRIGHT, 10);
-    auto* closeButton = new wxButton(panel, wxID_CANCEL, t("btn_close"));
     button_icons::decorate({{checkButton_, "refresh"}, {applyButton_, "add"}, {trySuggestionButton_, "play"},
-                            {searchButton_, "search"}, {addButton_, "add"}, {tryResultButton_, "play"},
-                            {closeButton, "clear"}});
-    sizer->Add(closeButton, 0, wxALIGN_RIGHT | wxALL, 10);
+                            {searchButton_, "search"}, {addButton_, "add"}, {tryResultButton_, "play"}});
 
     panel->SetSizer(sizer);
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(panel, 1, wxEXPAND);
-    SetSizerAndFit(outer);
-    CenterOnParent();
-    SetEscapeId(wxID_CANCEL);
+    SetSizer(outer);
 
     frequencyChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         const auto& list = ump::radio_tracker::frequencies();
@@ -205,22 +199,23 @@ RadioTrackerDialog::RadioTrackerDialog(wxWindow* parent, RadioHost& host)
     });
     suggestionsList_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { refreshButtons(); });
     resultsList_->Bind(wxEVT_LISTBOX, [this](wxCommandEvent&) { refreshButtons(); });
-    Bind(wxEVT_CHAR_HOOK, &RadioTrackerDialog::onCharHook, this);
+    Bind(wxEVT_CHAR_HOOK, &RadioTrackerPanel::onCharHook, this);
     host_.radioSetProgressListener([this](const std::string& stage) { onProgress(stage); });
 
     showReport();
     if (host_.radioCheckRunning()) {
         onProgress("links");
     }
-    checkButton_->SetFocus();
 }
 
-RadioTrackerDialog::~RadioTrackerDialog() {
+void RadioTrackerPanel::focusFirst() { checkButton_->SetFocus(); }
+
+RadioTrackerPanel::~RadioTrackerPanel() {
     *alive_ = false;
     host_.radioSetProgressListener({});
 }
 
-void RadioTrackerDialog::startCheck() {
+void RadioTrackerPanel::startCheck() {
     if (!library_.size()) {
         say(i18n_.t("tracker_empty"));
         return;
@@ -230,7 +225,7 @@ void RadioTrackerDialog::startCheck() {
     }
 }
 
-void RadioTrackerDialog::onProgress(const std::string& stage) {
+void RadioTrackerPanel::onProgress(const std::string& stage) {
     const bool running = stage != "done" && stage != "failed";
     checkButton_->Enable(!running);
     if (stage == "done") {
@@ -253,7 +248,7 @@ void RadioTrackerDialog::onProgress(const std::string& stage) {
     }
 }
 
-void RadioTrackerDialog::showReport() {
+void RadioTrackerPanel::showReport() {
     const json report = library_.report();
     reportText_->SetValue(wxU8(ump::radio_tracker::formatReport(report, i18n_)));
     suggestions_.clear();
@@ -277,7 +272,7 @@ void RadioTrackerDialog::showReport() {
     refreshButtons();
 }
 
-std::string RadioTrackerDialog::suggestionLabel(const json& suggestion) const {
+std::string RadioTrackerPanel::suggestionLabel(const json& suggestion) const {
     const auto station = ump::RadioLibrary::fromJson(suggestion.value("station", json::object()));
     const char* key = suggestion.value("kind", std::string()) == "better" ? "tracker_suggestion_better"
                                                                           : "tracker_suggestion_replacement";
@@ -285,7 +280,7 @@ std::string RadioTrackerDialog::suggestionLabel(const json& suggestion) const {
                               {"station", stationLabel(i18n_, station)}});
 }
 
-std::optional<ump::RadioStation> RadioTrackerDialog::selectedSuggestion() const {
+std::optional<ump::RadioStation> RadioTrackerPanel::selectedSuggestion() const {
     const int index = suggestionsList_->GetSelection();
     if (index < 0 || index >= static_cast<int>(suggestions_.size())) {
         return std::nullopt;
@@ -293,13 +288,13 @@ std::optional<ump::RadioStation> RadioTrackerDialog::selectedSuggestion() const 
     return ump::RadioLibrary::fromJson(suggestions_[static_cast<std::size_t>(index)].value("station", json::object()));
 }
 
-const ump::RadioStation* RadioTrackerDialog::selectedResult() const {
+const ump::RadioStation* RadioTrackerPanel::selectedResult() const {
     const int index = resultsList_->GetSelection();
     return index >= 0 && index < static_cast<int>(results_.size()) ? &results_[static_cast<std::size_t>(index)]
                                                                    : nullptr;
 }
 
-void RadioTrackerDialog::applySuggestion() {
+void RadioTrackerPanel::applySuggestion() {
     const int index = suggestionsList_->GetSelection();
     if (index < 0 || index >= static_cast<int>(suggestions_.size())) {
         return;
@@ -313,13 +308,13 @@ void RadioTrackerDialog::applySuggestion() {
     say(i18n_.format("tracker_applied", {{"name", suggestion.value("name", std::string())}}));
 }
 
-void RadioTrackerDialog::tryStation(const std::optional<ump::RadioStation>& station) {
+void RadioTrackerPanel::tryStation(const std::optional<ump::RadioStation>& station) {
     if (station) {
         host_.radioPlay(*station, {});
     }
 }
 
-void RadioTrackerDialog::search() {
+void RadioTrackerPanel::search() {
     const std::string text = ump::arabic::join(ump::arabic::split(toU8(searchText_->GetValue())));
     if (text.empty()) {
         searchText_->SetFocus();
@@ -341,7 +336,7 @@ void RadioTrackerDialog::search() {
         [this, token](const Outcome& outcome) { showResults(token, outcome.first, outcome.second); });
 }
 
-void RadioTrackerDialog::showResults(int token, bool failed, const std::vector<ump::RadioStation>& stations) {
+void RadioTrackerPanel::showResults(int token, bool failed, const std::vector<ump::RadioStation>& stations) {
     if (token != searchToken_) {
         return;
     }
@@ -373,7 +368,7 @@ void RadioTrackerDialog::showResults(int token, bool failed, const std::vector<u
     resultsList_->SetFocus();
 }
 
-std::string RadioTrackerDialog::resultLabel(const ump::RadioStation& station) const {
+std::string RadioTrackerPanel::resultLabel(const ump::RadioStation& station) const {
     std::string label = stationLabel(i18n_, station);
     if (library_.get(station.uuid)) {
         label = i18n_.format("tracker_already_mine", {{"station", label}});
@@ -381,7 +376,7 @@ std::string RadioTrackerDialog::resultLabel(const ump::RadioStation& station) co
     return label;
 }
 
-void RadioTrackerDialog::addResult() {
+void RadioTrackerPanel::addResult() {
     const auto* station = selectedResult();
     if (!station) {
         return;
@@ -397,7 +392,7 @@ void RadioTrackerDialog::addResult() {
     say(i18n_.format("tracker_added", {{"name", copy.name}}));
 }
 
-void RadioTrackerDialog::refreshButtons() {
+void RadioTrackerPanel::refreshButtons() {
     const bool hasSuggestion = selectedSuggestion().has_value();
     const bool hasResult = selectedResult() != nullptr;
     applyButton_->Enable(hasSuggestion);
@@ -406,12 +401,12 @@ void RadioTrackerDialog::refreshButtons() {
     tryResultButton_->Enable(hasResult);
 }
 
-void RadioTrackerDialog::say(const std::string& text) {
+void RadioTrackerPanel::say(const std::string& text) {
     status_->SetLabel(wxU8(text));
     host_.radioAnnounce(text);
 }
 
-void RadioTrackerDialog::onCharHook(wxKeyEvent& event) {
+void RadioTrackerPanel::onCharHook(wxKeyEvent& event) {
     const int key = event.GetKeyCode();
     wxWindow* focused = FindFocus();
     const bool enter = key == WXK_RETURN || key == WXK_NUMPAD_ENTER;
@@ -426,11 +421,12 @@ void RadioTrackerDialog::onCharHook(wxKeyEvent& event) {
 
 // ===================================================================== إعدادات الراديو
 
-RadioSettingsDialog::RadioSettingsDialog(wxWindow* parent, ump::Settings& settings, const ump::I18n& i18n)
-    : wxDialog(parent, wxID_ANY, wxU8(i18n.t("radio_settings_title")), wxDefaultPosition, wxDefaultSize,
-               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+RadioSettingsPanel::RadioSettingsPanel(wxWindow* parent, ump::Settings& settings, const ump::I18n& i18n,
+                                       std::function<void(bool)> onSaved)
+    : wxPanel(parent),
       settings_(settings),
-      i18n_(i18n) {
+      i18n_(i18n),
+      onSaved_(std::move(onSaved)) {
     notebook_ = new wxNotebook(this, wxID_ANY);
     buildGeneral();
     buildSources();
@@ -438,24 +434,24 @@ RadioSettingsDialog::RadioSettingsDialog(wxWindow* parent, ump::Settings& settin
     buildTimeshift();
     buildRecording();
 
-    auto* buttons = new wxStdDialogButtonSizer();
-    auto* save = new wxButton(this, wxID_OK, wxU8(i18n_.t("radio_settings_save")));
-    save->SetDefault();
-    buttons->AddButton(save);
-    buttons->AddButton(new wxButton(this, wxID_CANCEL, wxU8(i18n_.t("btn_cancel"))));
-    buttons->Realize();
+    auto* save = new wxButton(this, wxID_ANY, wxU8(i18n_.t("radio_settings_save")));
+    save->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const bool enabled = applyToSettings();
+        if (onSaved_) {
+            onSaved_(enabled);
+        }
+    });
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(notebook_, 1, wxEXPAND | wxALL, 10);
-    outer->Add(buttons, 0, wxALIGN_RIGHT | wxALL, 10);
-    SetSizerAndFit(outer);
-    CenterOnParent();
-    SetEscapeId(wxID_CANCEL);
-    Bind(wxEVT_CHAR_HOOK, &RadioSettingsDialog::onCharHook, this);
+    outer->Add(save, 0, wxALIGN_RIGHT | wxALL, 10);
+    SetSizer(outer);
+    Bind(wxEVT_CHAR_HOOK, &RadioSettingsPanel::onCharHook, this);
     sync();
-    notebook_->SetFocus();
 }
 
-wxPanel* RadioSettingsDialog::page(const std::string& title, wxBoxSizer*& sizer) {
+void RadioSettingsPanel::focusFirst() { notebook_->SetFocus(); }
+
+wxPanel* RadioSettingsPanel::page(const std::string& title, wxBoxSizer*& sizer) {
     auto* panel = new wxPanel(notebook_);
     sizer = new wxBoxSizer(wxVERTICAL);
     panel->SetSizer(sizer);
@@ -463,14 +459,14 @@ wxPanel* RadioSettingsDialog::page(const std::string& title, wxBoxSizer*& sizer)
     return panel;
 }
 
-wxCheckBox* RadioSettingsDialog::check(wxPanel* panel, wxBoxSizer* sizer, const char* key, bool value) {
+wxCheckBox* RadioSettingsPanel::check(wxPanel* panel, wxBoxSizer* sizer, const char* key, bool value) {
     auto* box = new wxCheckBox(panel, wxID_ANY, wxU8(i18n_.t(key)));
     box->SetValue(value);
     sizer->Add(box, 0, wxALL, 8);
     return box;
 }
 
-wxChoice* RadioSettingsDialog::choice(wxPanel* panel, wxBoxSizer* sizer, const char* key,
+wxChoice* RadioSettingsPanel::choice(wxPanel* panel, wxBoxSizer* sizer, const char* key,
                                       const wxArrayString& labels, int selected) {
     const wxString label = wxU8(i18n_.t(key));
     sizer->Add(new wxStaticText(panel, wxID_ANY, label), 0, wxLEFT | wxRIGHT | wxTOP, 8);
@@ -494,12 +490,13 @@ const std::vector<long long> kScheduleMinutes = {15, 30, 45, 60, 90, 120, 180, 2
 const std::vector<std::string> kScheduleAfter = {"stay", "close", "shutdown"};
 }  // namespace
 
-void RadioSettingsDialog::buildGeneral() {
+void RadioSettingsPanel::buildGeneral() {
     wxBoxSizer* sizer = nullptr;
     wxPanel* panel = page(i18n_.t("radio_settings_tab_general"), sizer);
     enabledCheck_ = check(panel, sizer, "options_radio_enabled_label", settings_.flag("radio_enabled", true));
     resumeCheck_ = check(panel, sizer, "radio_settings_resume", settings_.flag("radio_resume_station", true));
     pageKeysCheck_ = check(panel, sizer, "radio_settings_page_keys", settings_.flag("radio_page_keys", true));
+    playOnSelectCheck_ = check(panel, sizer, "radio_settings_play_on_select", settings_.flag("radio_play_on_select", false));
     announceTitleCheck_ = check(panel, sizer, "radio_settings_announce_title",
                                 settings_.flag("announce_stream_title", true));
     windowTitleCheck_ = check(panel, sizer, "radio_settings_window_title",
@@ -514,7 +511,7 @@ void RadioSettingsDialog::buildGeneral() {
     reconnectCheck_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) { sync(); });
 }
 
-void RadioSettingsDialog::buildSources() {
+void RadioSettingsPanel::buildSources() {
     wxBoxSizer* sizer = nullptr;
     wxPanel* panel = page(i18n_.t("radio_settings_tab_sources"), sizer);
     sizer->Add(new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("radio_settings_sources_label"))), 0, wxALL, 8);
@@ -544,7 +541,7 @@ void RadioSettingsDialog::buildSources() {
     sizer->Add(hint, 0, wxALL, 8);
 }
 
-void RadioSettingsDialog::buildTracker() {
+void RadioSettingsPanel::buildTracker() {
     wxBoxSizer* sizer = nullptr;
     wxPanel* panel = page(i18n_.t("radio_settings_tab_tracker"), sizer);
     wxArrayString labels;
@@ -557,7 +554,7 @@ void RadioSettingsDialog::buildTracker() {
     autoReplaceCheck_ = check(panel, sizer, "tracker_auto_replace", settings_.flag("radio_auto_replace", true));
 }
 
-void RadioSettingsDialog::buildTimeshift() {
+void RadioSettingsPanel::buildTimeshift() {
     wxBoxSizer* sizer = nullptr;
     wxPanel* panel = page(i18n_.t("radio_settings_tab_timeshift"), sizer);
     whileListeningCheck_ = check(panel, sizer, "timeshift_while_listening",
@@ -576,7 +573,7 @@ void RadioSettingsDialog::buildTimeshift() {
                          indexOf(kFreeSpaceGb, settings_.number("radio_min_free_gb", 2), 1));
 }
 
-std::string RadioSettingsDialog::recorderFolder() const { return defaultRecorderFolder(settings_); }
+std::string RadioSettingsPanel::recorderFolder() const { return defaultRecorderFolder(settings_); }
 
 std::string defaultRecorderFolder(const ump::Settings& settings_) {
     if (settings_.text("recorder_output_folder", "").empty()) {
@@ -610,7 +607,7 @@ std::string defaultRecorderFolder(const ump::Settings& settings_) {
     return ump::paths::pathToUtf8(root);
 }
 
-void RadioSettingsDialog::buildRecording() {
+void RadioSettingsPanel::buildRecording() {
     wxBoxSizer* sizer = nullptr;
     wxPanel* panel = page(i18n_.t("radio_settings_tab_recording"), sizer);
     const wxString folderLabel = wxU8(i18n_.t("radio_settings_folder_label"));
@@ -706,7 +703,7 @@ void RadioSettingsDialog::buildRecording() {
                                   indexOf(kScheduleAfter, settings_.text("radio_schedule_after", "stay")));
 }
 
-void RadioSettingsDialog::refreshBitrates(long long preferred) {
+void RadioSettingsPanel::refreshBitrates(long long preferred) {
     // القيم المسموح بها فعلًا لمرمّز الصيغة (gui/audio_bitrate_widget.py)؛
     // الأول «أعلى جودة متاحة» (0)، وصيغة بلا معدل بت: ملاحظة بدل القائمة
     const int index = formatChoice_->GetSelection();
@@ -740,7 +737,7 @@ void RadioSettingsDialog::refreshBitrates(long long preferred) {
     bitrateChoice_->GetParent()->Layout();
 }
 
-long long RadioSettingsDialog::chosenBitrate() const {
+long long RadioSettingsPanel::chosenBitrate() const {
     const int index = bitrateChoice_->GetSelection();
     if (!bitrateChoice_->IsShown() || index < 0 || index >= static_cast<int>(bitrateValues_.size())) {
         return 0;
@@ -748,7 +745,7 @@ long long RadioSettingsDialog::chosenBitrate() const {
     return bitrateValues_[static_cast<std::size_t>(index)];
 }
 
-void RadioSettingsDialog::sync() {
+void RadioSettingsPanel::sync() {
     // ما لا يعمل إلا مع غيره يُعطَّل معه
     if (qualityChoice_ && formatChoice_ && bitrateChoice_) {
         const bool converting = qualityChoice_->GetSelection() == 1;
@@ -763,7 +760,7 @@ void RadioSettingsDialog::sync() {
     }
 }
 
-void RadioSettingsDialog::onCharHook(wxKeyEvent& event) {
+void RadioSettingsPanel::onCharHook(wxKeyEvent& event) {
     // Ctrl+Tab وCtrl+Shift+Tab بين التبويبات
     if (event.GetKeyCode() == WXK_TAB && event.ControlDown()) {
         const int count = static_cast<int>(notebook_->GetPageCount());
@@ -774,13 +771,14 @@ void RadioSettingsDialog::onCharHook(wxKeyEvent& event) {
     event.Skip();
 }
 
-bool RadioSettingsDialog::applyToSettings() {
+bool RadioSettingsPanel::applyToSettings() {
     const auto pick = [](const auto& list, wxChoice* control) {
         const int index = std::max(0, control->GetSelection());
         return list[static_cast<std::size_t>(std::min(index, static_cast<int>(list.size()) - 1))];
     };
     settings_.setFlag("radio_resume_station", resumeCheck_->GetValue());
     settings_.setFlag("radio_page_keys", pageKeysCheck_->GetValue());
+    settings_.setFlag("radio_play_on_select", playOnSelectCheck_->GetValue());
     settings_.setFlag("announce_stream_title", announceTitleCheck_->GetValue());
     settings_.setFlag("radio_title_in_window", windowTitleCheck_->GetValue());
     settings_.setFlag("radio_reconnect", reconnectCheck_->GetValue());

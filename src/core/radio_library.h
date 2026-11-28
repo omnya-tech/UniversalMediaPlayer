@@ -56,6 +56,8 @@ public:
     bool findByUrl(const std::string& url, RadioStation* out) const;
     bool isFavorite(const std::string& uuid) const;
     void setFavorite(const std::string& uuid, bool favorite);
+    // يحرّك المفضلة خطوة (سالبة لأعلى) ويرجع مكانها الجديد، أو -1
+    int moveFavorite(const std::string& uuid, int step);
 
     // يضيف ما ليس في المكتبة ويرجع عدد المضاف. ما حذفه المستخدم لا يعود
     // بالإضافة التلقائية، ويعود لو أضافه بنفسه (force).

@@ -134,6 +134,8 @@ set(UMP_SOURCES
     src/gui/main_window_updates.cpp
     src/gui/options_dialog.cpp
     src/gui/recorder_dialog.cpp
+    src/gui/shortcut_strip.cpp
+    src/gui/radio_window.cpp
     src/gui/theme.cpp
     src/gui/player_icons.cpp
     src/gui/button_icons.cpp

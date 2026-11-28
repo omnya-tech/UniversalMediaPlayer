@@ -105,6 +105,22 @@ public:
     void radioToggleBackground(const ump::RadioStation& station) override {
         toggleBackgroundStation(station.url, station.name);
     }
+    NowPlaying radioNowPlaying() const override;
+    void radioToggleRecording() override { toggleRadioRecording(); }
+    void radioSavePast() override { onSavePast(); }
+    void radioGoLive() override { timeshiftGoLive(); }
+    void radioShowTimeshift() override { showTimeshiftDialog(); }
+    void radioCycle(int step) override { cycleFavorite(step); }
+    void radioQuickRecord() override { quickRecord(); }
+    std::vector<ump::RadioStation> radioRecent() override;
+    std::vector<std::pair<std::string, std::string>> radioActiveRecordings() override;
+    void radioStopRecording(const std::string& url) override { stopRadioRecording(url); }
+    std::vector<std::pair<std::string, std::string>> radioScheduleList() override;
+    bool radioAddSchedule(wxWindow* parent) override;
+    void radioRemoveSchedule(const std::string& id) override;
+    std::filesystem::path radioRecordingsDir() override;
+    void radioPlayFile(const std::string& path) override { openPath(path); }
+    void radioSettingsSaved(bool enabled) override;
 
 private:
     enum {
@@ -303,6 +319,8 @@ private:
     void copyRadioLink();
     void copyLink(const std::string& url, const std::string& name);
     void configureRadioSources();
+    // نافذة الراديو الواحدة على تبويب (RadioWindow::Tab)
+    void showRadioWindow(int tab, int browseMode = -1);
     void showRadioDialog();
     void showRadioSearch();
     bool showRadioSettings();
@@ -507,6 +525,10 @@ private:
     std::set<std::string> backgroundUrls_;
     std::string listeningUrl_;
     std::optional<TimeshiftState> timeshift_;
+    // رابط المحطة كما اختيرت: المشغّل قد يحوّله إلى رابط البث الفعلي، فيُبحث
+    // عن المحطة في قائمتها بهذا (التالية والسابقة)
+    std::string radioRequestedUrl_;
+    int ringIndexOf(const std::vector<ump::RadioStation>& ring) const;
     double timeshiftOffset_ = 0;
     std::string returningLive_;
     bool diskLow_ = false;

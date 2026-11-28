@@ -12,6 +12,7 @@
 #include "app/paths.h"
 #include "core/formats.h"
 #include "gui/main_window.h"
+#include "gui/radio_window.h"
 #include "gui/radio_tracker_dialog.h"
 #include "gui/timeshift_dialog.h"
 
@@ -424,118 +425,59 @@ void MainWindow::removeSchedule(const std::string& id) {
     syncWindowsTasks();
 }
 
-void MainWindow::showSchedules() {
-    wxDialog dialog(this, wxID_ANY, wxU8(i18n_.t("schedule_dialog_title")), wxDefaultPosition, wxDefaultSize,
-                    wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
-    auto* panel = new wxPanel(&dialog);
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-    const wxString listLabel = wxU8(i18n_.t("schedule_list_label"));
-    sizer->Add(new wxStaticText(panel, wxID_ANY, listLabel), 0, wxLEFT | wxTOP | wxRIGHT, 10);
-    auto* list = new wxListBox(panel, wxID_ANY, wxDefaultPosition, wxSize(520, 180), 0, nullptr, wxLB_SINGLE);
-    sizer->Add(list, 1, wxEXPAND | wxALL, 10);
-    auto* row = new wxBoxSizer(wxHORIZONTAL);
-    auto* addButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("schedule_btn_add")));
-    auto* removeButton = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("schedule_btn_remove")));
-    button_icons::decorate({{addButton, "add"}, {removeButton, "delete"}});
-    row->Add(addButton, 0, wxRIGHT, 6);
-    row->Add(removeButton, 0);
-    sizer->Add(row, 0, wxLEFT | wxRIGHT, 10);
-    auto* hint = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("schedule_hint")));
-    hint->Wrap(520);
-    sizer->Add(hint, 0, wxALL, 10);
-    sizer->Add(new wxButton(panel, wxID_CANCEL, wxU8(i18n_.t("btn_close"))), 0, wxALIGN_RIGHT | wxALL, 10);
-    panel->SetSizer(sizer);
-    auto* outer = new wxBoxSizer(wxVERTICAL);
-    outer->Add(panel, 1, wxEXPAND);
-    dialog.SetSizerAndFit(outer);
-    dialog.CenterOnParent();
-    dialog.SetEscapeId(wxID_CANCEL);
+void MainWindow::showSchedules() { showRadioWindow(RadioWindow::kRecord); }
 
-    std::vector<schedule::Schedule> shown;
-    const auto refresh = [&](int select) {
-        shown = radioSchedules();
-        std::sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
-        wxArrayString labels;
-        for (const auto& item : shown) {
-            std::string label = describe(i18n_, item);
-            if (scheduledRunning_.count(item.id)) {
-                label = i18n_.format("schedule_item_recording", {{"item", label}});
-            }
-            labels.Add(wxU8(label));
+std::vector<std::pair<std::string, std::string>> MainWindow::radioScheduleList() {
+    auto shown = radioSchedules();
+    std::sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+    std::vector<std::pair<std::string, std::string>> result;
+    for (const auto& item : shown) {
+        std::string label = describe(i18n_, item);
+        if (scheduledRunning_.count(item.id)) {
+            label = i18n_.format("schedule_item_recording", {{"item", label}});
         }
-        list->Set(labels);
-        list->SetName(listLabel + " " + wxU8(i18n_.countPhrase("count_schedules", static_cast<long long>(shown.size()))));
-        if (!shown.empty()) {
-            list->SetSelection(std::clamp(select, 0, static_cast<int>(shown.size()) - 1));
-        }
-        removeButton->Enable(!shown.empty());
-    };
-    const auto addSchedule = [&] {
-        const auto stations = schedulableStations();
-        if (stations.empty()) {
-            announce(i18n_.t("schedule_err_no_stations"), {}, true);
-            wxMessageBox(wxU8(i18n_.t("schedule_err_no_stations")), wxU8(i18n_.t("schedule_dialog_title")),
-                         wxICON_INFORMATION, &dialog);
-            return;
-        }
-        std::optional<schedule::Schedule> created;
-        {
-            ScheduleEditDialog edit(&dialog, i18n_, settings_, stations,
-                                    [this](const std::string& text) { announce(text, {}, true); });
-            if (edit.ShowModal() != wxID_OK) {
-                addButton->SetFocus();
-                return;
-            }
-            created = edit.result();
-        }
-        if (!created) {
-            return;
-        }
-        auto schedules = radioSchedules();
-        schedules.push_back(*created);
-        setRadioSchedules(schedules);
-        checkSchedules();
-        syncWindowsTasks();
-        refresh(0);
-        for (std::size_t i = 0; i < shown.size(); ++i) {
-            if (shown[i].id == created->id) {
-                list->SetSelection(static_cast<int>(i));
-            }
-        }
-        announce(i18n_.format("schedule_added", {{"item", describe(i18n_, *created)}}), {}, true);
-        list->SetFocus();
-    };
-    const auto removeSelected = [&] {
-        const int index = list->GetSelection();
-        if (index < 0 || index >= static_cast<int>(shown.size())) {
-            return;
-        }
-        const auto item = shown[static_cast<std::size_t>(index)];
-        removeSchedule(item.id);
-        refresh(index);
-        announce(i18n_.format("schedule_removed", {{"name", item.name}}), {}, true);
-        if (shown.empty()) {
-            addButton->SetFocus();
-        }
-    };
-    addButton->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { addSchedule(); });
-    removeButton->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { removeSelected(); });
-    dialog.Bind(wxEVT_CHAR_HOOK, [&](wxKeyEvent& event) {
-        const int key = event.GetKeyCode();
-        if ((key == WXK_DELETE || key == WXK_NUMPAD_DELETE) && dialog.FindFocus() == list) {
-            removeSelected();
-        } else {
-            event.Skip();
-        }
-    });
-    refresh(0);
-    if (!shown.empty()) {
-        list->SetFocus();
-    } else {
-        addButton->SetFocus();
+        result.emplace_back(item.id, label);
     }
-    dialog.ShowModal();
-    SetFocus();
+    return result;
+}
+
+bool MainWindow::radioAddSchedule(wxWindow* parent) {
+    const auto stations = schedulableStations();
+    if (stations.empty()) {
+        announce(i18n_.t("schedule_err_no_stations"), {}, true);
+        wxMessageBox(wxU8(i18n_.t("schedule_err_no_stations")), wxU8(i18n_.t("schedule_dialog_title")), wxICON_INFORMATION,
+                     parent);
+        return false;
+    }
+    std::optional<schedule::Schedule> created;
+    {
+        ScheduleEditDialog edit(parent, i18n_, settings_, stations, [this](const std::string& text) { announce(text, {}, true); });
+        if (edit.ShowModal() != wxID_OK) {
+            return false;
+        }
+        created = edit.result();
+    }
+    if (!created) {
+        return false;
+    }
+    auto schedules = radioSchedules();
+    schedules.push_back(*created);
+    setRadioSchedules(schedules);
+    checkSchedules();
+    syncWindowsTasks();
+    announce(i18n_.format("schedule_added", {{"item", describe(i18n_, *created)}}), {}, true);
+    return true;
+}
+
+void MainWindow::radioRemoveSchedule(const std::string& id) {
+    std::string name;
+    for (const auto& item : radioSchedules()) {
+        if (item.id == id) {
+            name = item.name;
+        }
+    }
+    removeSchedule(id);
+    announce(i18n_.format("schedule_removed", {{"name", name}}), {}, true);
 }
 
 // ===================================================================== إعادة الاتصال
