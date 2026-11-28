@@ -5,6 +5,7 @@
 #include <cmath>
 #include <map>
 #include <regex>
+#include <set>
 
 #include "core/arabic_text.h"
 #include "core/radio_query.h"
@@ -205,18 +206,88 @@ double stability(const RadioStation& station, double now) {
     return score;
 }
 
+namespace {
+
+// مفتاح البث نفسه، لتُدمج نسخ المحطة التي أضافها الناس بأسماء مختلفة قليلًا
+// («القرآن» و«القران»، أو رقم في آخر الاسم) وهي تبث نفس البث. إن كان آخر
+// المسار رمزًا مميزًا (كرمز radiojar أو اسم القارئ في qurango) كفى النطاق
+// معه، فيُدمج stream وn0c وbackup. وإلا فالعنوان كاملًا بمنفذه، لأن «/;»
+// و«/stream» تتكرر في محطات مختلفة على نفس الخدمة.
+std::string streamKey(const RadioStation& station) {
+    std::string url = lower(permanentUrl(station.url));
+    if (const auto cut = url.find_first_of("?#"); cut != std::string::npos) {
+        url.resize(cut);
+    }
+    if (const auto scheme = url.find("://"); scheme != std::string::npos) {
+        url = url.substr(scheme + 3);
+    }
+    while (!url.empty() && (url.back() == '/' || url.back() == ';')) {
+        url.pop_back();
+    }
+    const auto slash = url.find('/');
+    if (url.empty() || slash == std::string::npos) {
+        return url;
+    }
+    std::string path = url.substr(slash);
+    std::string last = path.substr(path.rfind('/') + 1);
+    if (const auto dot = last.rfind('.'); dot != std::string::npos) {
+        last.resize(dot);
+    }
+    static const std::set<std::string> generic = {"stream", "listen", "live", "radio", "play", "main",
+                                                  "high", "low", "mobile", "hq", "lq", "aac", "mp3", "audio"};
+    const bool distinctive = last.size() >= 6 && !generic.count(last);
+    if (!distinctive) {
+        return url;
+    }
+    return domain(splitUrl(station.url).host) + path;
+}
+
+std::size_t findRoot(std::vector<std::size_t>& parent, std::size_t i) {
+    while (parent[i] != i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    return i;
+}
+
+}  // namespace
+
 std::vector<RadioStation> collapse(const std::vector<RadioStation>& stations, const std::set<std::string>& keep,
                                    const std::string& prefer) {
     const double now = nowSeconds();
-    std::map<std::string, std::vector<const RadioStation*>> groups;
-    std::vector<std::string> order;
-    for (const auto& station : stations) {
-        const std::string key = groupKey(station);
-        auto& members = groups[key];
-        if (members.empty()) {
-            order.push_back(key);
+    // تُجمع المحطة مع غيرها إن اتفقا في الاسم بعد التطبيع أو في البث نفسه
+    std::vector<std::size_t> parent(stations.size());
+    for (std::size_t i = 0; i < parent.size(); ++i) {
+        parent[i] = i;
+    }
+    std::map<std::string, std::size_t> byName;
+    std::map<std::string, std::size_t> byStream;
+    const auto join = [&](std::map<std::string, std::size_t>& seen, const std::string& key, std::size_t i) {
+        if (key.empty()) {
+            return;
         }
-        members.push_back(&station);
+        const auto [it, added] = seen.emplace(key, i);
+        if (!added) {
+            const std::size_t a = findRoot(parent, it->second);
+            const std::size_t b = findRoot(parent, i);
+            if (a != b) {
+                parent[std::max(a, b)] = std::min(a, b);
+            }
+        }
+    };
+    for (std::size_t i = 0; i < stations.size(); ++i) {
+        join(byName, groupKey(stations[i]), i);
+        join(byStream, streamKey(stations[i]), i);
+    }
+    std::map<std::size_t, std::vector<const RadioStation*>> groups;
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < stations.size(); ++i) {
+        const std::size_t root = findRoot(parent, i);
+        auto& members = groups[root];
+        if (members.empty()) {
+            order.push_back(root);
+        }
+        members.push_back(&stations[i]);
     }
     std::vector<RadioStation> chosen;
     chosen.reserve(order.size());

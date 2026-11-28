@@ -1,6 +1,7 @@
 #include "core/radio_categories.h"
 
 #include <algorithm>
+#include <regex>
 #include <set>
 
 #include "core/arabic_text.h"
@@ -166,6 +167,38 @@ bool isOfficial(const RadioStation& station) {
     const auto words = radio_query::wordsOf(station.name);
     for (const auto& phrase : namePhrases()) {
         if (containsPhrase(words, phrase)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int listingTier(const RadioStation& station) {
+    // شبكات تجمع محطات القرّاء والمحطات الشخصية على الإنترنت: في الآخر
+    static const std::vector<std::string> personal = {"qurango.net", "mp3quran.net", "xecod.com"};
+    const std::string host = radio_links::urlHost(station.url);
+    for (const auto& domain : personal) {
+        if (host == domain || (host.size() > domain.size() &&
+                               host.compare(host.size() - domain.size(), domain.size(), domain) == 0 &&
+                               host[host.size() - domain.size() - 1] == '.')) {
+            return 2;
+        }
+    }
+    return isTraditional(station) ? 0 : 1;
+}
+
+bool isTraditional(const RadioStation& station) {
+    if (isOfficial(station)) {
+        return true;
+    }
+    // تردد في الاسم (90.9 أو 105,3) أو FM أو «إف إم»
+    static const std::regex frequency(R"((^|[^\d.,])(8[7-9]|9\d|10[0-8])[.,]\d($|[^\d]))");
+    if (std::regex_search(station.name, frequency)) {
+        return true;
+    }
+    const auto words = radio_query::wordsOf(station.name);
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        if (words[i] == "fm" || (words[i] == "اف" && i + 1 < words.size() && words[i + 1] == "ام")) {
             return true;
         }
     }

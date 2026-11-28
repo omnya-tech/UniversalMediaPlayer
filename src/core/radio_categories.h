@@ -24,6 +24,11 @@ const Category* keyCategory(const std::string& key);
 bool inCategory(const RadioStation& station, const Category& category);
 
 bool isOfficial(const RadioStation& station);
+// إذاعة تقليدية لها بث على الهواء: رسمية، أو في اسمها تردد أو FM.
+bool isTraditional(const RadioStation& station);
+// درجة المحطة في ترتيب الدليل: 0 التقليدية، و1 بقية المحطات، و2 محطات القرّاء
+// والقنوات الشخصية على شبكات الإنترنت (qurango وmp3quran وOmniRadio).
+int listingTier(const RadioStation& station);
 // «all» و«official» و«private».
 const std::vector<std::string>& kinds();
 bool ofKind(const RadioStation& station, const std::string& kind);

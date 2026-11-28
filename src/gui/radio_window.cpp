@@ -727,6 +727,11 @@ void RadioWindow::fillStations(const std::string& code, const std::string& selec
                                       [&](const auto& s) { return !ump::radio_categories::ofKind(s, kind); }),
                        stations.end());
     }
+    // الإذاعات التقليدية أولًا، ثم بقية المحطات، ثم محطات القرّاء والقنوات
+    // الشخصية، وكلٌّ بترتيبه. قبل الدمج، لتأخذ المحطة المدموجة مكان أعلى نسخها.
+    std::stable_sort(stations.begin(), stations.end(), [](const auto& a, const auto& b) {
+        return ump::radio_categories::listingTier(a) < ump::radio_categories::listingTier(b);
+    });
     if (settings_.flag("radio_merge_copies", true)) {
         std::set<std::string> keep;
         for (const auto& favorite : library_.favorites()) {
