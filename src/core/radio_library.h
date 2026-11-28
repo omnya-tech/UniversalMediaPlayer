@@ -56,8 +56,28 @@ public:
     bool findByUrl(const std::string& url, RadioStation* out) const;
     bool isFavorite(const std::string& uuid) const;
     void setFavorite(const std::string& uuid, bool favorite);
-    // يحرّك المفضلة خطوة (سالبة لأعلى) ويرجع مكانها الجديد، أو -1
-    int moveFavorite(const std::string& uuid, int step);
+    // يحرّك المفضلة خطوة (سالبة لأعلى) ويرجع مكانها الجديد، أو -1. مع مجموعة:
+    // تتبادل مع جارتها في المجموعة نفسها، والمكان داخل المجموعة.
+    int moveFavorite(const std::string& uuid, int step, const std::string& group = {});
+
+    // مجموعات المفضلة («قرآن» و«أخبار»...): للمحطة مجموعة واحدة أو لا شيء.
+    // تُحفظ في favorite_groups: {"names": [...]، "members": {uuid: اسم}}.
+    std::vector<std::string> favoriteGroups() const;
+    std::string favoriteGroup(const std::string& uuid) const;
+    // "" يخرجها من مجموعتها. الاسم الجديد يُضاف إلى المجموعات.
+    void setFavoriteGroup(const std::string& uuid, const std::string& group);
+    bool addFavoriteGroup(const std::string& group);
+    bool renameFavoriteGroup(const std::string& from, const std::string& to);
+    // تبقى محطاتها في المفضلة بلا مجموعة.
+    void removeFavoriteGroup(const std::string& group);
+    // المفضلة في المجموعة، أو كلها لو "".
+    std::vector<RadioStation> favoritesIn(const std::string& group) const;
+
+    // محطاتي والمفضلة ومجموعاتها، لنقلها إلى جهاز آخر أو حفظ نسخة منها.
+    nlohmann::ordered_json exportData() const;
+    // يضيف ما ليس عندك (ولو حذفته من قبل)، ويضم المفضلة والمجموعات إلى ما عندك
+    // دون أن يحذف شيئًا. عدد المحطات المضافة والمفضلة المضافة.
+    std::pair<std::size_t, std::size_t> importData(const nlohmann::ordered_json& data);
 
     // يضيف ما ليس في المكتبة ويرجع عدد المضاف. ما حذفه المستخدم لا يعود
     // بالإضافة التلقائية، ويعود لو أضافه بنفسه (force).

@@ -19,6 +19,9 @@ struct Schedule {
     int minutes = 60;
     std::string repeat = "once";  // once وdaily وweekly
     std::string after = "stay";   // stay وclose وshutdown
+    // record: تسجيل. play: منبّه يشغّل المحطة ويرفع صوتها تدريجيًا، والمدة صفر
+    // معناها أن تبقى المحطة حتى يوقفها المستخدم.
+    std::string kind = "record";
 };
 
 const std::vector<std::string>& repeats();
@@ -27,7 +30,8 @@ const std::vector<int>& durations();
 constexpr const char* kLaunchArgument = "--scheduled-recording";
 
 Schedule newSchedule(const std::string& url, const std::string& name, double start, int minutes,
-                     const std::string& repeat, const std::string& after);
+                     const std::string& repeat, const std::string& after, const std::string& kind = "record");
+inline bool isAlarm(const Schedule& schedule) { return schedule.kind == "play"; }
 Schedule fromJson(const nlohmann::ordered_json& item);
 nlohmann::ordered_json toJson(const Schedule& schedule);
 

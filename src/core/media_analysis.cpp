@@ -312,6 +312,89 @@ std::vector<Silence> findSilencesWith(const std::filesystem::path& path, std::op
     return silencesFrom(levels, minSilence, marginDb, true, fixedDb);
 }
 
+std::optional<double> loudnessDb(const std::filesystem::path& path, double maxSeconds) {
+    auto format = openInput(path);
+    if (!format) {
+        return std::nullopt;
+    }
+    const int streamIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (streamIndex < 0) {
+        return std::nullopt;
+    }
+    AVStream* stream = format->streams[streamIndex];
+    const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!codec) {
+        return std::nullopt;
+    }
+    std::unique_ptr<AVCodecContext, CodecCloser> decoder(avcodec_alloc_context3(codec));
+    if (!decoder || avcodec_parameters_to_context(decoder.get(), stream->codecpar) < 0 ||
+        avcodec_open2(decoder.get(), codec, nullptr) < 0) {
+        return std::nullopt;
+    }
+    SwrContext* rawSwr = nullptr;
+    AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
+    if (swr_alloc_set_opts2(&rawSwr, &mono, AV_SAMPLE_FMT_FLT, kAnalysisRate, &decoder->ch_layout,
+                            decoder->sample_fmt, decoder->sample_rate, 0, nullptr) < 0 ||
+        swr_init(rawSwr) < 0) {
+        swr_free(&rawSwr);
+        return std::nullopt;
+    }
+    std::unique_ptr<SwrContext, SwrCloser> resampler(rawSwr);
+
+    // نوافذ 400 ملّي ثانية، والصامت منها (تحت -50 ديسيبل) لا يُحسب
+    constexpr int kBlock = kAnalysisRate * 2 / 5;
+    const std::size_t limit = static_cast<std::size_t>(std::max(1.0, maxSeconds) * kAnalysisRate);
+    std::vector<float> block;
+    std::vector<float> converted;
+    std::size_t total = 0;
+    double energy = 0.0;
+    int counted = 0;
+    const auto consume = [&](const float* samples, int count) {
+        for (int i = 0; i < count && total < limit; ++i, ++total) {
+            block.push_back(samples[i]);
+            if (static_cast<int>(block.size()) == kBlock) {
+                double sum = 0.0;
+                for (float sample : block) {
+                    sum += double(sample) * sample;
+                }
+                const double mean = sum / kBlock;
+                if (mean > 1e-5) {  // -50 ديسيبل
+                    energy += mean;
+                    ++counted;
+                }
+                block.clear();
+            }
+        }
+    };
+    AVPacket* packet = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    while (total < limit && av_read_frame(format.get(), packet) >= 0) {
+        if (packet->stream_index == streamIndex && avcodec_send_packet(decoder.get(), packet) >= 0) {
+            while (total < limit && avcodec_receive_frame(decoder.get(), frame) >= 0) {
+                const int capacity = swr_get_out_samples(resampler.get(), frame->nb_samples);
+                if (capacity <= 0) {
+                    continue;
+                }
+                converted.resize(static_cast<std::size_t>(capacity));
+                auto* out = reinterpret_cast<uint8_t*>(converted.data());
+                const int produced = swr_convert(resampler.get(), &out, capacity,
+                                                 const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+                if (produced > 0) {
+                    consume(converted.data(), produced);
+                }
+            }
+        }
+        av_packet_unref(packet);
+    }
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    // خمس ثوانٍ من الصوت على الأقل
+    if (counted < 12 || energy <= 0) {
+        return std::nullopt;
+    }
+    return 10.0 * std::log10(energy / counted);
+}
+
 std::vector<Cue> embeddedCues(const std::filesystem::path& path) {
     std::vector<Cue> cues;
     auto format = openInput(path);

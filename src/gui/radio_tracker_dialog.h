@@ -113,6 +113,8 @@ private:
     wxCheckBox* pageKeysCheck_ = nullptr;
     wxCheckBox* announceTitleCheck_ = nullptr;
     wxCheckBox* windowTitleCheck_ = nullptr;
+    wxCheckBox* normalizeCheck_ = nullptr;
+    wxCheckBox* alarmFadeCheck_ = nullptr;
     wxCheckBox* reconnectCheck_ = nullptr;
     wxChoice* reconnectChoice_ = nullptr;
     std::vector<std::pair<std::string, wxCheckBox*>> sourceChecks_;

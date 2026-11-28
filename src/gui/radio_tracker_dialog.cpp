@@ -501,6 +501,8 @@ void RadioSettingsPanel::buildGeneral() {
                                 settings_.flag("announce_stream_title", true));
     windowTitleCheck_ = check(panel, sizer, "radio_settings_window_title",
                               settings_.flag("radio_title_in_window", true));
+    normalizeCheck_ = check(panel, sizer, "radio_settings_normalize", settings_.flag("radio_normalize", true));
+    alarmFadeCheck_ = check(panel, sizer, "radio_settings_alarm_fade", settings_.flag("radio_alarm_fade", true));
     reconnectCheck_ = check(panel, sizer, "radio_settings_reconnect", settings_.flag("radio_reconnect", true));
     wxArrayString spans;
     for (const auto& span : kReconnectSpans) {
@@ -781,6 +783,8 @@ bool RadioSettingsPanel::applyToSettings() {
     settings_.setFlag("radio_play_on_select", playOnSelectCheck_->GetValue());
     settings_.setFlag("announce_stream_title", announceTitleCheck_->GetValue());
     settings_.setFlag("radio_title_in_window", windowTitleCheck_->GetValue());
+    settings_.setFlag("radio_normalize", normalizeCheck_->GetValue());
+    settings_.setFlag("radio_alarm_fade", alarmFadeCheck_->GetValue());
     settings_.setFlag("radio_reconnect", reconnectCheck_->GetValue());
     settings_.setText("radio_reconnect_span", pick(kReconnectSpans, reconnectChoice_));
     std::vector<std::string> sources;

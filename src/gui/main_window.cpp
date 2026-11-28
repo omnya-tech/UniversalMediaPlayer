@@ -423,7 +423,7 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
     const int volume = std::clamp(settings_.volume(), 0, kMaxVolume);
     volumeSlider_->SetValue(volume);
     volumePercentLabel_->SetLabel(wxString::Format("%d%%", volume));
-    engine_.setVolume(volume);
+    engine_.setVolume(scaledVolume(volume));
     lastAnnouncedVolume_ = volume;
 
     Bind(wxEVT_TIMER, &MainWindow::onTimer, this, timer_.GetId());
@@ -472,6 +472,9 @@ MainWindow::MainWindow(ump::Engine& engine, ump::Settings& settings, ump::I18n& 
     tasksTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { syncWindowsTasks(); });
     tasksTimer_.StartOnce(20 * 1000);
     reconnectTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { reconnectNow(); });
+    loudTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { measureStationLoudness(); });
+    alarmTimer_.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { alarmTick(); });
+    loadAired();
     restoreEqualizer();
     if (const std::string device = settings_.text("audio_device", ""); !device.empty()) {
         engine_.setAudioDevice(device);
@@ -490,6 +493,8 @@ MainWindow::~MainWindow() {
     pruneTimer_.Stop();
     diskTimer_.Stop();
     scheduleTimer_.Stop();
+    loudTimer_.Stop();
+    alarmTimer_.Stop();
     tasksTimer_.Stop();
     reconnectTimer_.Stop();
     engine_.setStateHandler({});
@@ -809,6 +814,14 @@ void MainWindow::buildMenu() {
         addItem(radioMenu, t("menu_station_next"), "favorite_next", radioGuard([this] { cycleFavorite(1); }));
         addItem(radioMenu, t("menu_station_previous"), "favorite_previous",
                 radioGuard([this] { cycleFavorite(-1); }));
+        // المفضلة السريعة: Ctrl+Alt+1 إلى 9 من أي مكان
+        auto* quickMenu = new wxMenu();
+        for (int number = 1; number <= 9; ++number) {
+            const std::string id = "favorite_" + std::to_string(number);
+            addItem(quickMenu, i18n_.format("menu_favorite_number", {{"number", std::to_string(number)}}), id.c_str(),
+                    radioGuard([this, number] { playFavoriteNumber(number); }));
+        }
+        radioMenu->AppendSubMenu(quickMenu, wxU8(t("menu_quick_favorites")));
         radioMenu->AppendSeparator();
         radioRecordItem_ = addItem(radioMenu, t("menu_radio_record"), "radio_record",
                                    radioGuard([this] { toggleRadioRecording(); }), wxITEM_CHECK);
@@ -931,7 +944,7 @@ void MainWindow::buildMenu() {
     addItem(toolsMenu, t("menu_radio_enabled"), "radio_toggle", [this] { toggleRadioEnabled(); }, wxITEM_CHECK)
         ->Check(radioEnabled);
     toolsMenu->AppendSeparator();
-    addItem(toolsMenu, t("menu_sleep_timer"), nullptr, [this] { showSleepTimer(); });
+    addItem(toolsMenu, t("menu_sleep_timer"), "sleep_timer", [this] { showSleepTimer(); });
     toolsMenu->AppendSeparator();
     addItem(toolsMenu, t("menu_export_settings"), nullptr, [this] { exportSettings(); });
     addItem(toolsMenu, t("menu_import_settings"), nullptr, [this] { importSettings(); });
@@ -1222,7 +1235,6 @@ void MainWindow::onClose(wxCloseEvent& event) {
     unregisterGlobalMediaKeys();
     savePosition();
     saveGeometry();
-    settings_.setVolume(engine_.volume());
     if (!currentPath_.empty()) {
         settings_.setLastMedia(currentPath_);
     }
@@ -1438,6 +1450,7 @@ void MainWindow::onEngineState(wxThreadEvent& event) {
     state_ = state;
     if (state == ump::PlayerState::Playing) {
         reconnectAttempt_ = 0;
+        updateStationGain();
     }
     // إيقاف مؤقت من غير زر التشغيل (مؤقت النوم أو مفاتيح الوسائط)
     if (state == ump::PlayerState::Paused && !pausedAt_) {
@@ -1504,7 +1517,7 @@ void MainWindow::onSeekThumbRelease(wxScrollEvent&) {
 
 void MainWindow::onVolumeSlider(wxCommandEvent&) {
     const int value = volumeSlider_->GetValue();
-    engine_.setVolume(value);
+    engine_.setVolume(scaledVolume(value));
     settings_.setVolume(value);
     volumePercentLabel_->SetLabel(wxString::Format("%d%%", value));
     controlsPanel_->Layout();
@@ -1921,7 +1934,7 @@ void MainWindow::playCurrent(bool announceFile) {
     // من المحتوى: صوت باسم .mp4 لا يُظهر مساحة فيديو سوداء
     applyMediaLayout(!stream && ump::media_probe::hasVideo(path));
 
-    engine_.setVolume(settings_.volume());
+    applyVolume();
     // السرعة المحفوظة لهذا الملف (file_speeds)، أو العادية.
     engine_.setRate(stream ? 1.0 : settings_.fileSpeed(path));
     if (!engine_.open(path, start)) {
@@ -2069,7 +2082,7 @@ void MainWindow::handleEnded() {
     }
     if (action == "repeat_file") {
         engine_.open(currentPath_, 0.0);
-        engine_.setVolume(settings_.volume());
+        applyVolume();
     }
 }
 
@@ -2099,7 +2112,7 @@ void MainWindow::performSeek(double target) {
     endFastSilence();
     // بعد النهاية أو الإيقاف التام لا يقبل VLC القفز: يُفتح الملف من الهدف.
     if (state_ == ump::PlayerState::Ended || state_ == ump::PlayerState::Stopped) {
-        engine_.setVolume(settings_.volume());
+        applyVolume();
         engine_.open(currentPath_, target);
     } else {
         engine_.seek(target);
@@ -2669,7 +2682,7 @@ void MainWindow::sleepTick() {
             sleepFadeFrom_ = volumeSlider_->GetValue();  // شريط الصوت هو المرجع
         }
         const double share = std::max(kSleepFadeFloor, remainingMs / 1000.0 / kSleepFadeSeconds);
-        engine_.setVolume(static_cast<int>(std::lround(sleepFadeFrom_ * share)));
+        engine_.setVolume(static_cast<int>(std::lround(scaledVolume(sleepFadeFrom_) * share)));
     }
     const long long h = remaining / 3600;
     const long long m = (remaining % 3600) / 60;
@@ -2690,7 +2703,7 @@ void MainWindow::sleepTick() {
 void MainWindow::endSleepFade() {
     // الصوت كما كان: التشغيل التالي لا يبدأ خافتًا.
     if (sleepFadeFrom_ >= 0) {
-        engine_.setVolume(sleepFadeFrom_);
+        engine_.setVolume(scaledVolume(sleepFadeFrom_));
         sleepFadeFrom_ = -1;
     }
 }
@@ -3565,6 +3578,8 @@ void MainWindow::radioSettingsSaved(bool enabled) {
     if (radioEnabled()) {
         startBackgroundCaptures();
     }
+    loudUrl_.clear();
+    updateStationGain();
     announce(i18n_.t("radio_settings_saved"), {}, true);
 }
 
@@ -3607,6 +3622,7 @@ void MainWindow::pollStreamTitle() {
     streamNowTitle_ = title;
     updateWindowTitle();
     announce(text, "announce_stream_title");
+    onAiredTitle(title);
 }
 
 void MainWindow::announceStreamTitle() {
@@ -3887,8 +3903,8 @@ void MainWindow::announceDebounced(const std::string& message, const std::string
 }
 
 void MainWindow::changeVolume(int delta) {
-    const int value = std::clamp(engine_.volume() + delta, 0, kMaxVolume);
-    engine_.setVolume(value);
+    const int value = std::clamp(settings_.volume() + delta, 0, kMaxVolume);
+    engine_.setVolume(scaledVolume(value));
     settings_.setVolume(value);
     volumeSlider_->SetValue(value);
     volumePercentLabel_->SetLabel(wxString::Format("%d%%", value));

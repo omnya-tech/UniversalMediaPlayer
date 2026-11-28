@@ -2,9 +2,13 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <wx/clipbrd.h>
+#include <wx/filedlg.h>
 #include <wx/notebook.h>
 #include <wx/simplebook.h>
 #include <wx/textdlg.h>
+
+#include <fstream>
 
 #include <algorithm>
 #include <cctype>
@@ -83,6 +87,13 @@ enum MenuId {
     kMenuUp,
     kMenuDown,
     kMenuRemove,
+    kMenuSleep,
+    kMenuGroupNone,
+    kMenuGroupNew,
+    kMenuGroupRename,
+    kMenuGroupDelete,
+    kMenuGroupFirst,  // «نقل إلى مجموعة» من هنا
+    kMenuGroupLast = kMenuGroupFirst + 99,
 };
 
 }  // namespace
@@ -114,6 +125,7 @@ RadioWindow::RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseM
         refreshAllLists();
     });
     notebook_->AddPage(radioSettings_, wxU8(i18n_.t("radio_tab_settings")));
+    notebook_->AddPage(buildAired(), wxU8(i18n_.t("radio_tab_aired")));
     outer->Add(notebook_, 1, wxEXPAND | wxALL, 8);
     auto* closeButton = new wxButton(this, wxID_CANCEL, wxU8(i18n_.t("btn_close")));
     outer->Add(closeButton, 0, wxALIGN_RIGHT | wxLEFT | wxRIGHT | wxBOTTOM, 10);
@@ -128,6 +140,8 @@ RadioWindow::RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseM
         } else if (event.GetSelection() == kMine) {
             refreshFavorites();
             refreshRecent();
+        } else if (event.GetSelection() == kAired) {
+            refreshAired(true);
         }
         event.Skip();
     });
@@ -154,9 +168,19 @@ RadioWindow::RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseM
         {wxACCEL_CTRL, '3', [this] { selectTab(kRecord); }},
         {wxACCEL_CTRL, '4', [this] { selectTab(kHealth); }},
         {wxACCEL_CTRL, '5', [this] { selectTab(kSettings); }},
+        {wxACCEL_CTRL, '6', [this] { selectTab(kAired); }},
+        {wxACCEL_CTRL | wxACCEL_ALT, 'T', [this] { host_.radioShowSleepTimer(); }},
     };
+    // المفضلة السريعة كما في البرنامج: Ctrl+Alt+1 إلى 9
+    std::vector<Shortcut> all = shortcuts;
+    for (int number = 1; number <= 9; ++number) {
+        all.push_back({wxACCEL_CTRL | wxACCEL_ALT, '0' + number, [this, number] {
+                           host_.radioPlayFavorite(number);
+                           refreshNowPlaying();
+                       }});
+    }
     std::vector<wxAcceleratorEntry> entries;
-    for (const auto& shortcut : shortcuts) {
+    for (const auto& shortcut : all) {
         const int id = wxWindow::NewControlId();
         entries.emplace_back(shortcut.flags, shortcut.key, id);
         Bind(wxEVT_MENU, [action = shortcut.action](wxCommandEvent&) { action(); }, id);
@@ -166,6 +190,8 @@ RadioWindow::RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseM
         refreshNowPlaying();
         if (notebook_->GetSelection() == kRecord) {
             refreshActive();
+        } else if (notebook_->GetSelection() == kAired) {
+            refreshAired();
         }
     });
     nowTimer_.Start(kNowPlayingMs);
@@ -191,6 +217,7 @@ RadioWindow::RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseM
 
 RadioWindow::~RadioWindow() {
     *alive_ = false;
+    settings_.save();  // كلمات التنبيه تُحفظ وأنت تكتب
     nowTimer_.Stop();
     selectTimer_.Stop();
     settleTimer_.Stop();
@@ -202,7 +229,7 @@ void RadioWindow::buildNowPlaying(wxWindow* parent, wxSizer* sizer) {
     nowLine_->SetFont(nowLine_->GetFont().Bold());
     sizer->Add(nowLine_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
     shortcuts_ = new ShortcutStrip(parent);
-    shortcuts_->setLines({wxU8(i18n_.t("radio_keys_1")), wxU8(i18n_.t("radio_keys_2"))});
+    shortcuts_->setLines({wxU8(i18n_.t("radio_keys_1")), wxU8(i18n_.t("radio_keys_2")), wxU8(i18n_.t("radio_keys_3"))});
     sizer->Add(shortcuts_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 6);
 }
 
@@ -224,6 +251,12 @@ wxPanel* RadioWindow::buildMine() {
     auto* page = new wxPanel(notebook_);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     const auto t = [this](const char* key) { return wxU8(i18n_.t(key)); };
+    auto* groupRow = new wxBoxSizer(wxHORIZONTAL);
+    groupRow->Add(new wxStaticText(page, wxID_ANY, t("radio_group_label")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    groupChoice_ = new wxChoice(page, wxID_ANY);
+    groupChoice_->SetName(t("radio_group_label"));
+    groupRow->Add(groupChoice_, 1, wxALIGN_CENTER_VERTICAL);
+    sizer->Add(groupRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
     sizer->Add(new wxStaticText(page, wxID_ANY, t("radio_favorites_label")), 0, wxLEFT | wxTOP | wxRIGHT, 10);
     favorites_.list = new wxListBox(page, wxID_ANY, wxDefaultPosition, wxSize(560, 200), 0, nullptr, wxLB_SINGLE);
     favorites_.list->SetName(t("radio_favorites_label"));
@@ -235,9 +268,72 @@ wxPanel* RadioWindow::buildMine() {
     auto* hint = new wxStaticText(page, wxID_ANY, t("radio_mine_hint"));
     hint->Wrap(560);
     sizer->Add(hint, 0, wxALL, 10);
+    auto* row = new wxBoxSizer(wxHORIZONTAL);
+    auto* exportButton = new wxButton(page, wxID_ANY, t("radio_export_button"));
+    auto* importButton = new wxButton(page, wxID_ANY, t("radio_import_button"));
+    row->Add(exportButton, 0, wxRIGHT, 8);
+    row->Add(importButton, 0);
+    sizer->Add(row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     page->SetSizer(sizer);
     bindList(favorites_);
     bindList(recent_);
+    fillGroups(settings_.text("radio_favorite_group", ""));
+    groupChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.setText("radio_favorite_group", currentGroup());
+        settings_.save();
+        refreshFavorites(0);
+    });
+    // أوامر المجموعات من مفتاح القائمة على صندوقها أيضًا
+    groupChoice_->Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent&) {
+        wxMenu menu;
+        appendGroupCommands(menu, false);
+        const int chosen = groupChoice_->GetPopupMenuSelectionFromUser(menu);
+        runGroupCommand(chosen, nullptr);
+        groupChoice_->SetFocus();
+    });
+    exportButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { exportStations(); });
+    importButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { importStations(); });
+    return page;
+}
+
+wxPanel* RadioWindow::buildAired() {
+    auto* page = new wxPanel(notebook_);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+    const auto t = [this](const char* key) { return wxU8(i18n_.t(key)); };
+    sizer->Add(new wxStaticText(page, wxID_ANY, t("radio_aired_label")), 0, wxLEFT | wxTOP | wxRIGHT, 10);
+    airedList_ = new wxListBox(page, wxID_ANY, wxDefaultPosition, wxSize(560, 240), 0, nullptr, wxLB_SINGLE);
+    airedList_->SetName(t("radio_aired_label"));
+    sizer->Add(airedList_, 1, wxEXPAND | wxALL, 10);
+    clearAired_ = new wxButton(page, wxID_ANY, t("radio_aired_clear"));
+    sizer->Add(clearAired_, 0, wxLEFT | wxRIGHT, 10);
+    sizer->Add(new wxStaticText(page, wxID_ANY, t("radio_alert_label")), 0, wxLEFT | wxTOP | wxRIGHT, 10);
+    alertText_ = new wxTextCtrl(page, wxID_ANY, wxU8(settings_.text("radio_alert_words", "")));
+    alertText_->SetName(t("radio_alert_label"));
+    sizer->Add(alertText_, 0, wxEXPAND | wxALL, 10);
+    alertRecord_ = new wxCheckBox(page, wxID_ANY, t("radio_alert_record_label"));
+    alertRecord_->SetValue(settings_.flag("radio_alert_record", false));
+    sizer->Add(alertRecord_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    page->SetSizer(sizer);
+    airedList_->Bind(wxEVT_LISTBOX_DCLICK, [this](wxCommandEvent&) { goToSelectedAired(); });
+    clearAired_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (airedEntries_.empty()) {
+            return;
+        }
+        if (wxMessageBox(wxU8(i18n_.t("radio_aired_clear_confirm")), wxU8(i18n_.t("radio_window_title")),
+                         wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this) == wxYES) {
+            host_.radioClearAired();
+            refreshAired(true);
+        }
+    });
+    alertText_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { settings_.setText("radio_alert_words", toU8(alertText_->GetValue())); });
+    alertText_->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& event) {
+        settings_.save();
+        event.Skip();
+    });
+    alertRecord_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.setFlag("radio_alert_record", alertRecord_->GetValue());
+        settings_.save();
+    });
     return page;
 }
 
@@ -484,6 +580,9 @@ void RadioWindow::focusTab() {
             case kHealth:
                 tracker_->focusFirst();
                 break;
+            case kAired:
+                (airedEntries_.empty() ? static_cast<wxWindow*>(alertText_) : airedList_)->SetFocus();
+                break;
             default:
                 radioSettings_->focusFirst();
                 break;
@@ -532,17 +631,260 @@ void RadioWindow::refreshNowPlaying() {
 
 void RadioWindow::refreshFavorites(int select) {
     const int previous = favorites_.list->GetSelection();
-    favorites_.stations = library_.favorites();
+    const std::string group = currentGroup();
+    favorites_.stations = library_.favoritesIn(group);
     wxArrayString labels;
     for (const auto& station : favorites_.stations) {
-        labels.Add(wxU8(label(favorites_, station)));
+        std::string text = label(favorites_, station);
+        // في «كل المفضلة» تُذكر مجموعة المحطة
+        const std::string own = group.empty() ? library_.favoriteGroup(station.uuid) : std::string();
+        if (!own.empty()) {
+            text = i18n_.format("radio_in_group", {{"station", text}, {"group", own}});
+        }
+        labels.Add(wxU8(text));
     }
     favorites_.list->Set(labels);
-    favorites_.list->SetName(wxU8(i18n_.t("radio_favorites_label") + " " +
+    const std::string title = group.empty() ? i18n_.t("radio_favorites_label")
+                                            : i18n_.format("radio_favorites_group_label", {{"group", group}});
+    favorites_.list->SetName(wxU8(title + " " +
                                   i18n_.countPhrase("count_stations", static_cast<long long>(favorites_.stations.size()))));
     if (!favorites_.stations.empty()) {
         const int index = select >= 0 ? select : std::max(0, previous);
         favorites_.list->SetSelection(std::clamp(index, 0, static_cast<int>(favorites_.stations.size()) - 1));
+    }
+}
+
+std::string RadioWindow::currentGroup() const {
+    const int index = groupChoice_ ? groupChoice_->GetSelection() : 0;
+    return index > 0 && index < static_cast<int>(groupNames_.size()) ? groupNames_[static_cast<std::size_t>(index)]
+                                                                     : std::string();
+}
+
+void RadioWindow::fillGroups(const std::string& select) {
+    groupNames_ = {std::string()};
+    wxArrayString labels;
+    labels.Add(wxU8(i18n_.t("radio_group_all")));
+    for (const auto& name : library_.favoriteGroups()) {
+        groupNames_.push_back(name);
+        labels.Add(wxU8(name));
+    }
+    groupChoice_->Set(labels);
+    const auto found = std::find(groupNames_.begin(), groupNames_.end(), select);
+    groupChoice_->SetSelection(found == groupNames_.end() ? 0 : static_cast<int>(found - groupNames_.begin()));
+}
+
+void RadioWindow::appendGroupCommands(wxMenu& menu, bool forStation) {
+    const auto t = [this](const char* key) { return wxU8(i18n_.t(key)); };
+    if (forStation) {
+        // «نقل إلى مجموعة»: المجموعات، وبلا مجموعة، ومجموعة جديدة
+        const auto* station = selected(favorites_);
+        const std::string own = station ? library_.favoriteGroup(station->uuid) : std::string();
+        auto* sub = new wxMenu();
+        const auto names = library_.favoriteGroups();
+        for (std::size_t i = 0; i < names.size() && kMenuGroupFirst + static_cast<int>(i) <= kMenuGroupLast; ++i) {
+            sub->AppendRadioItem(kMenuGroupFirst + static_cast<int>(i), wxU8(names[i]))->Check(names[i] == own);
+        }
+        sub->AppendRadioItem(kMenuGroupNone, t("radio_group_none"))->Check(own.empty());
+        sub->AppendSeparator();
+        sub->Append(kMenuGroupNew, t("radio_group_new"));
+        menu.AppendSubMenu(sub, t("radio_menu_move_to_group"));
+    } else {
+        menu.Append(kMenuGroupNew, t("radio_group_new"));
+    }
+    if (!currentGroup().empty()) {
+        menu.Append(kMenuGroupRename, t("radio_group_rename"));
+        menu.Append(kMenuGroupDelete, t("radio_group_delete"));
+    }
+}
+
+bool RadioWindow::runGroupCommand(int id, StationList* list) {
+    if (id == kMenuGroupNew) {
+        newGroup(list);
+    } else if (id == kMenuGroupRename) {
+        renameGroup();
+    } else if (id == kMenuGroupDelete) {
+        deleteGroup();
+    } else if (list && (id == kMenuGroupNone || (id >= kMenuGroupFirst && id <= kMenuGroupLast))) {
+        const auto* station = selected(*list);
+        if (!station) {
+            return true;
+        }
+        const auto copy = *station;
+        const auto names = library_.favoriteGroups();
+        const std::size_t index = static_cast<std::size_t>(id - kMenuGroupFirst);
+        const std::string group = id == kMenuGroupNone || index >= names.size() ? std::string() : names[index];
+        library_.setFavoriteGroup(copy.uuid, group);
+        library_.save();
+        refreshFavorites(list->list->GetSelection());
+        say(group.empty() ? i18n_.format("radio_group_left", {{"name", copy.name}})
+                          : i18n_.format("radio_group_moved", {{"name", copy.name}, {"group", group}}));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void RadioWindow::newGroup(StationList* list) {
+    wxTextEntryDialog dialog(this, wxU8(i18n_.t("radio_group_new_prompt")), wxU8(i18n_.t("radio_group_new_title")));
+    if (dialog.ShowModal() != wxID_OK) {
+        return;
+    }
+    const std::string name = ump::arabic::join(ump::arabic::split(toU8(dialog.GetValue())));
+    if (name.empty()) {
+        return;
+    }
+    library_.addFavoriteGroup(name);
+    // من قائمة محطة: تنتقل المحطة إليها
+    std::string moved;
+    if (list) {
+        if (const auto* station = selected(*list)) {
+            library_.setFavoriteGroup(station->uuid, name);
+            moved = station->name;
+        }
+    }
+    library_.save();
+    fillGroups(currentGroup());
+    refreshFavorites();
+    say(moved.empty() ? i18n_.format("radio_group_created", {{"group", name}})
+                      : i18n_.format("radio_group_moved", {{"name", moved}, {"group", name}}));
+}
+
+void RadioWindow::renameGroup() {
+    const std::string group = currentGroup();
+    if (group.empty()) {
+        return;
+    }
+    wxTextEntryDialog dialog(this, wxU8(i18n_.t("radio_group_new_prompt")), wxU8(i18n_.t("radio_group_rename")), wxU8(group));
+    if (dialog.ShowModal() != wxID_OK) {
+        return;
+    }
+    const std::string name = ump::arabic::join(ump::arabic::split(toU8(dialog.GetValue())));
+    if (!library_.renameFavoriteGroup(group, name)) {
+        return;
+    }
+    library_.save();
+    settings_.setText("radio_favorite_group", name);
+    settings_.save();
+    fillGroups(name);
+    refreshFavorites();
+    say(i18n_.format("radio_group_renamed", {{"group", name}}));
+}
+
+void RadioWindow::deleteGroup() {
+    const std::string group = currentGroup();
+    if (group.empty()) {
+        return;
+    }
+    if (wxMessageBox(wxU8(i18n_.format("radio_group_delete_confirm", {{"group", group}})), wxU8(i18n_.t("radio_window_title")),
+                     wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, this) != wxYES) {
+        return;
+    }
+    library_.removeFavoriteGroup(group);
+    library_.save();
+    settings_.setText("radio_favorite_group", "");
+    settings_.save();
+    fillGroups("");
+    refreshFavorites(0);
+    say(i18n_.format("radio_group_deleted", {{"group", group}}));
+}
+
+void RadioWindow::exportStations() {
+    wxFileDialog dialog(this, wxU8(i18n_.t("radio_export_title")), wxEmptyString, "omnya-radio.json",
+                        wxU8(i18n_.t("radio_export_filter")) + "|*.json", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dialog.ShowModal() != wxID_OK) {
+        return;
+    }
+    nlohmann::ordered_json data = nlohmann::ordered_json::object();
+    data["omnya_radio"] = 1;
+    data["library"] = library_.exportData();
+    data["schedules"] = host_.radioExportSchedules();
+    data["alert_words"] = settings_.text("radio_alert_words", "");
+    std::ofstream out(ump::paths::pathFromUtf8(toU8(dialog.GetPath())), std::ios::binary | std::ios::trunc);
+    out << data.dump(1, '\t', false, nlohmann::ordered_json::error_handler_t::replace);
+    if (!out) {
+        say(i18n_.t("radio_export_failed"));
+        return;
+    }
+    say(i18n_.format("radio_exported", {{"stations", i18n_.countPhrase("count_stations", static_cast<long long>(library_.size()))},
+                                        {"favorites", std::to_string(library_.favorites().size())}}));
+}
+
+void RadioWindow::importStations() {
+    wxFileDialog dialog(this, wxU8(i18n_.t("radio_import_title")), wxEmptyString, wxEmptyString,
+                        wxU8(i18n_.t("radio_export_filter")) + "|*.json", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    if (dialog.ShowModal() != wxID_OK) {
+        return;
+    }
+    nlohmann::ordered_json data;
+    try {
+        std::ifstream in(ump::paths::pathFromUtf8(toU8(dialog.GetPath())), std::ios::binary);
+        data = nlohmann::ordered_json::parse(in);
+    } catch (const std::exception&) {
+        data = nullptr;
+    }
+    if (!data.is_object() || !data.contains("library") || !data["library"].is_object()) {
+        say(i18n_.t("radio_import_failed"));
+        wxMessageBox(wxU8(i18n_.t("radio_import_failed")), wxU8(i18n_.t("radio_window_title")), wxICON_WARNING, this);
+        return;
+    }
+    const auto [stations, favorites] = library_.importData(data["library"]);
+    library_.save();
+    const std::size_t schedules = data.contains("schedules") ? host_.radioImportSchedules(data["schedules"]) : 0;
+    if (settings_.text("radio_alert_words", "").empty() && data.contains("alert_words") && data["alert_words"].is_string()) {
+        settings_.setText("radio_alert_words", data["alert_words"].get<std::string>());
+        settings_.save();
+        alertText_->ChangeValue(wxU8(data["alert_words"].get<std::string>()));
+    }
+    fillGroups(currentGroup());
+    refreshAllLists();
+    say(i18n_.format("radio_imported", {{"stations", std::to_string(stations)},
+                                        {"favorites", std::to_string(favorites)},
+                                        {"schedules", std::to_string(schedules)}}));
+}
+
+void RadioWindow::refreshAired(bool force) {
+    auto entries = host_.radioAired();
+    const bool same = entries.size() == airedEntries_.size() &&
+                      (entries.empty() || entries.front().label == airedEntries_.front().label);
+    if (same && !force) {
+        return;
+    }
+    // الجديد يُضاف في الأعلى: يبقى التحديد على ما وقف عليه المستخدم
+    const int previous = airedList_->GetSelection();
+    const std::size_t added = entries.size() >= airedEntries_.size() ? entries.size() - airedEntries_.size() : 0;
+    airedEntries_ = std::move(entries);
+    wxArrayString labels;
+    for (const auto& entry : airedEntries_) {
+        labels.Add(wxU8(entry.label));
+    }
+    airedList_->Set(labels);
+    airedList_->SetName(wxU8(i18n_.t("radio_aired_label") + " " +
+                             i18n_.countPhrase("count_items", static_cast<long long>(airedEntries_.size()))));
+    if (!airedEntries_.empty()) {
+        const int index = previous < 0 || force ? 0 : previous + static_cast<int>(added);
+        airedList_->SetSelection(std::clamp(index, 0, static_cast<int>(airedEntries_.size()) - 1));
+    }
+    clearAired_->Enable(!airedEntries_.empty());
+}
+
+void RadioWindow::goToSelectedAired() {
+    const int index = airedList_->GetSelection();
+    if (index >= 0 && index < static_cast<int>(airedEntries_.size())) {
+        host_.radioGoToAired(airedEntries_[static_cast<std::size_t>(index)]);
+        refreshNowPlaying();
+    }
+}
+
+void RadioWindow::copySelectedAired() {
+    const int index = airedList_->GetSelection();
+    if (index < 0 || index >= static_cast<int>(airedEntries_.size())) {
+        return;
+    }
+    const std::string title = airedEntries_[static_cast<std::size_t>(index)].title;
+    if (wxTheClipboard->Open()) {
+        wxTheClipboard->SetData(new wxTextDataObject(wxU8(title)));
+        wxTheClipboard->Close();
+        say(i18n_.format("radio_aired_copied", {{"title", title}}));
     }
 }
 
@@ -1084,12 +1426,19 @@ void RadioWindow::showMenu(StationList& list) {
         menu.Append(kMenuRename, t("radio_menu_rename"));
         menu.Append(kMenuUp, t("radio_menu_up"));
         menu.Append(kMenuDown, t("radio_menu_down"));
+        appendGroupCommands(menu, true);
     }
     if (list.kind == ListKind::Favorites || (mine && list.kind == ListKind::Directory)) {
         menu.AppendSeparator();
         menu.Append(kMenuRemove, t(list.kind == ListKind::Favorites ? "radio_menu_unfavorite_delete" : "radio_menu_remove"));
     }
+    menu.AppendSeparator();
+    menu.Append(kMenuSleep, t("radio_menu_sleep"));
     const int chosen = list.list->GetPopupMenuSelectionFromUser(menu);
+    if (runGroupCommand(chosen, &list)) {
+        list.list->SetFocus();
+        return;
+    }
     switch (chosen) {
         case kMenuPlay:
         case kMenuStop:
@@ -1130,6 +1479,9 @@ void RadioWindow::showMenu(StationList& list) {
             break;
         case kMenuRemove:
             removeStation(list);
+            break;
+        case kMenuSleep:
+            host_.radioShowSleepTimer();
             break;
         default:
             break;
@@ -1253,7 +1605,7 @@ void RadioWindow::move(StationList& list, int step) {
         return;
     }
     const auto copy = *station;
-    const int target = library_.moveFavorite(copy.uuid, step);
+    const int target = library_.moveFavorite(copy.uuid, step, currentGroup());
     if (target < 0) {
         return;
     }
@@ -1336,6 +1688,15 @@ void RadioWindow::onCharHook(wxKeyEvent& event) {
             }
             return;
         }
+    }
+    // ما أُذيع
+    if (focused == airedList_ && enter) {
+        goToSelectedAired();
+        return;
+    }
+    if (focused == airedList_ && ctrl && !alt && key == 'C') {
+        copySelectedAired();
+        return;
     }
     // التسجيل
     if (focused == savedList_ && enter) {

@@ -126,6 +126,7 @@ set(UMP_SOURCES
     src/gui/timeshift_dialog.cpp
     src/gui/main_window_capture.cpp
     src/gui/main_window_schedule.cpp
+    src/gui/main_window_radio_extras.cpp
     src/gui/converter_dialog.cpp
     src/gui/editor_hotkeys.cpp
     src/gui/editor_player.cpp

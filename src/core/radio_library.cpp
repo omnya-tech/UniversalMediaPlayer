@@ -257,26 +257,244 @@ void RadioLibrary::setFavorite(const std::string& uuid, bool favorite) {
         kept.push_back(uuid);
     }
     list = kept;
+    if (!favorite) {
+        setFavoriteGroup(uuid, "");
+    }
 }
 
-int RadioLibrary::moveFavorite(const std::string& uuid, int step) {
+int RadioLibrary::moveFavorite(const std::string& uuid, int step, const std::string& group) {
     Lock lock(mutex_);
     auto& list = data_["favorites"];
     if (!list.is_array()) {
         return -1;
     }
-    int index = -1;
+    // أماكن المفضلة الظاهرة (كلها، أو محطات المجموعة) في القائمة الكاملة
+    const auto& all = cached();
+    std::vector<std::size_t> shown;
     for (std::size_t i = 0; i < list.size(); ++i) {
-        if (list[i].is_string() && list[i].get<std::string>() == uuid) {
+        if (!list[i].is_string()) {
+            continue;
+        }
+        const std::string id = list[i].get<std::string>();
+        if (std::none_of(all.begin(), all.end(), [&](const RadioStation& s) { return s.uuid == id; })) {
+            continue;
+        }
+        if (group.empty() || favoriteGroup(id) == group) {
+            shown.push_back(i);
+        }
+    }
+    int index = -1;
+    for (std::size_t i = 0; i < shown.size(); ++i) {
+        if (list[shown[i]].get<std::string>() == uuid) {
             index = static_cast<int>(i);
         }
     }
     const int target = index + step;
-    if (index < 0 || target < 0 || target >= static_cast<int>(list.size())) {
+    if (index < 0 || target < 0 || target >= static_cast<int>(shown.size())) {
         return index;
     }
-    std::swap(list[static_cast<std::size_t>(index)], list[static_cast<std::size_t>(target)]);
+    std::swap(list[shown[static_cast<std::size_t>(index)]], list[shown[static_cast<std::size_t>(target)]]);
     return target;
+}
+
+std::vector<std::string> RadioLibrary::favoriteGroups() const {
+    Lock lock(mutex_);
+    std::vector<std::string> names;
+    const auto it = data_.find("favorite_groups");
+    if (it != data_.end() && it->is_object()) {
+        const auto list = it->find("names");
+        if (list != it->end() && list->is_array()) {
+            for (const auto& name : *list) {
+                if (name.is_string() && !name.get<std::string>().empty()) {
+                    names.push_back(name.get<std::string>());
+                }
+            }
+        }
+    }
+    return names;
+}
+
+std::string RadioLibrary::favoriteGroup(const std::string& uuid) const {
+    Lock lock(mutex_);
+    const auto it = data_.find("favorite_groups");
+    if (it == data_.end() || !it->is_object()) {
+        return {};
+    }
+    const auto members = it->find("members");
+    if (members == it->end() || !members->is_object()) {
+        return {};
+    }
+    const auto found = members->find(uuid);
+    return found != members->end() && found->is_string() ? found->get<std::string>() : std::string();
+}
+
+bool RadioLibrary::addFavoriteGroup(const std::string& group) {
+    Lock lock(mutex_);
+    if (group.empty()) {
+        return false;
+    }
+    auto& groups = data_["favorite_groups"];
+    if (!groups.is_object()) {
+        groups = nlohmann::ordered_json::object();
+    }
+    auto& names = groups["names"];
+    if (!names.is_array()) {
+        names = nlohmann::ordered_json::array();
+    }
+    for (const auto& name : names) {
+        if (name.is_string() && name.get<std::string>() == group) {
+            return false;
+        }
+    }
+    names.push_back(group);
+    return true;
+}
+
+void RadioLibrary::setFavoriteGroup(const std::string& uuid, const std::string& group) {
+    Lock lock(mutex_);
+    if (group.empty()) {
+        const auto it = data_.find("favorite_groups");
+        if (it != data_.end() && it->is_object()) {
+            const auto members = it->find("members");
+            if (members != it->end() && members->is_object()) {
+                members->erase(uuid);
+            }
+        }
+        return;
+    }
+    addFavoriteGroup(group);
+    auto& members = data_["favorite_groups"]["members"];
+    if (!members.is_object()) {
+        members = nlohmann::ordered_json::object();
+    }
+    members[uuid] = group;
+}
+
+bool RadioLibrary::renameFavoriteGroup(const std::string& from, const std::string& to) {
+    Lock lock(mutex_);
+    const auto names = favoriteGroups();
+    if (to.empty() || from == to || std::find(names.begin(), names.end(), from) == names.end() ||
+        std::find(names.begin(), names.end(), to) != names.end()) {
+        return false;
+    }
+    auto& groups = data_["favorite_groups"];
+    for (auto& name : groups["names"]) {
+        if (name.is_string() && name.get<std::string>() == from) {
+            name = to;
+        }
+    }
+    auto& members = groups["members"];
+    if (members.is_object()) {
+        for (auto& item : members.items()) {
+            if (item.value().is_string() && item.value().get<std::string>() == from) {
+                item.value() = to;
+            }
+        }
+    }
+    return true;
+}
+
+void RadioLibrary::removeFavoriteGroup(const std::string& group) {
+    Lock lock(mutex_);
+    const auto it = data_.find("favorite_groups");
+    if (it == data_.end() || !it->is_object()) {
+        return;
+    }
+    auto& groups = *it;
+    auto& names = groups["names"];
+    if (names.is_array()) {
+        nlohmann::ordered_json kept = nlohmann::ordered_json::array();
+        for (const auto& name : names) {
+            if (!(name.is_string() && name.get<std::string>() == group)) {
+                kept.push_back(name);
+            }
+        }
+        names = std::move(kept);
+    }
+    auto& members = groups["members"];
+    if (members.is_object()) {
+        nlohmann::ordered_json kept = nlohmann::ordered_json::object();
+        for (const auto& item : members.items()) {
+            if (!(item.value().is_string() && item.value().get<std::string>() == group)) {
+                kept[item.key()] = item.value();
+            }
+        }
+        members = std::move(kept);
+    }
+}
+
+nlohmann::ordered_json RadioLibrary::exportData() const {
+    Lock lock(mutex_);
+    nlohmann::ordered_json data = nlohmann::ordered_json::object();
+    auto stations = nlohmann::ordered_json::array();
+    for (const auto& station : cached()) {
+        stations.push_back(toJson(station));
+    }
+    data["stations"] = std::move(stations);
+    const auto favorites = data_.find("favorites");
+    data["favorites"] = favorites != data_.end() && favorites->is_array() ? *favorites : nlohmann::ordered_json::array();
+    const auto groups = data_.find("favorite_groups");
+    data["favorite_groups"] = groups != data_.end() && groups->is_object() ? *groups : nlohmann::ordered_json::object();
+    return data;
+}
+
+std::pair<std::size_t, std::size_t> RadioLibrary::importData(const nlohmann::ordered_json& data) {
+    Lock lock(mutex_);
+    std::vector<RadioStation> stations;
+    const auto list = data.find("stations");
+    if (list != data.end() && list->is_array()) {
+        for (const auto& item : *list) {
+            if (item.is_object()) {
+                auto station = fromJson(item);
+                if (!station.uuid.empty() && !station.url.empty()) {
+                    stations.push_back(std::move(station));
+                }
+            }
+        }
+    }
+    const std::size_t added = add(stations, true);
+    std::size_t favoritesAdded = 0;
+    const auto favorites = data.find("favorites");
+    if (favorites != data.end() && favorites->is_array()) {
+        for (const auto& uuid : *favorites) {
+            if (uuid.is_string() && !isFavorite(uuid.get<std::string>()) && get(uuid.get<std::string>())) {
+                setFavorite(uuid.get<std::string>(), true);
+                ++favoritesAdded;
+            }
+        }
+    }
+    const auto groups = data.find("favorite_groups");
+    if (groups != data.end() && groups->is_object()) {
+        const auto names = groups->find("names");
+        if (names != groups->end() && names->is_array()) {
+            for (const auto& name : *names) {
+                if (name.is_string()) {
+                    addFavoriteGroup(name.get<std::string>());
+                }
+            }
+        }
+        const auto members = groups->find("members");
+        if (members != groups->end() && members->is_object()) {
+            for (const auto& item : members->items()) {
+                // مجموعتك للمحطة تبقى كما هي
+                if (item.value().is_string() && isFavorite(item.key()) && favoriteGroup(item.key()).empty()) {
+                    setFavoriteGroup(item.key(), item.value().get<std::string>());
+                }
+            }
+        }
+    }
+    return {added, favoritesAdded};
+}
+
+std::vector<RadioStation> RadioLibrary::favoritesIn(const std::string& group) const {
+    Lock lock(mutex_);
+    auto list = favorites();
+    if (!group.empty()) {
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [&](const RadioStation& s) { return favoriteGroup(s.uuid) != group; }),
+                   list.end());
+    }
+    return list;
 }
 
 std::size_t RadioLibrary::add(const std::vector<RadioStation>& stations, bool force,
@@ -464,6 +682,14 @@ void RadioLibrary::update(const std::string& uuid, const RadioStation& replaceme
             }
         }
         favorites = std::move(kept);
+    }
+    // المجموعة تتبع المحطة حين يستبدلها المتتبع
+    if (replacement.uuid != uuid) {
+        const std::string group = favoriteGroup(uuid);
+        if (!group.empty()) {
+            setFavoriteGroup(uuid, "");
+            setFavoriteGroup(replacement.uuid, group);
+        }
     }
 }
 

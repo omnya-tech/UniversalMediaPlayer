@@ -226,8 +226,9 @@ const std::vector<int>& durations() {
 }
 
 Schedule newSchedule(const std::string& url, const std::string& name, double start, int minutes,
-                     const std::string& repeat, const std::string& after) {
+                     const std::string& repeat, const std::string& after, const std::string& kind) {
     Schedule schedule;
+    schedule.kind = kind == "play" ? "play" : "record";
     schedule.id = newId();
     schedule.url = url;
     schedule.name = name;
@@ -253,6 +254,7 @@ Schedule fromJson(const nlohmann::ordered_json& item) {
     if (std::find(afterActions().begin(), afterActions().end(), schedule.after) == afterActions().end()) {
         schedule.after = "stay";
     }
+    schedule.kind = text("kind", "record") == "play" ? "play" : "record";
     return schedule;
 }
 
@@ -265,10 +267,16 @@ nlohmann::ordered_json toJson(const Schedule& schedule) {
     item["minutes"] = schedule.minutes;
     item["repeat"] = schedule.repeat;
     item["after"] = schedule.after;
+    if (schedule.kind != "record") {
+        item["kind"] = schedule.kind;
+    }
     return item;
 }
 
-double endOf(const Schedule& schedule) { return schedule.start + schedule.minutes * 60.0; }
+double endOf(const Schedule& schedule) {
+    // منبّه بلا مدة: دقيقة يبدأ فيها، ثم تبقى المحطة حتى يوقفها المستخدم
+    return schedule.start + std::max(schedule.minutes, isAlarm(schedule) ? 1 : 0) * 60.0;
+}
 
 State state(const Schedule& schedule, double now) {
     if (now < schedule.start) {

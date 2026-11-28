@@ -69,6 +69,9 @@ std::string dayText(const ump::I18n& i18n, double when, double now) {
 }
 
 std::string durationText(const ump::I18n& i18n, int minutes) {
+    if (minutes <= 0) {
+        return i18n.t("schedule_until_stopped");
+    }
     const int hours = minutes / 60;
     const int rest = minutes % 60;
     std::vector<std::string> parts;
@@ -95,6 +98,9 @@ std::string describe(const ump::I18n& i18n, const schedule::Schedule& item) {
                                    {{"name", item.name}, {"when", when}, {"duration", durationText(i18n, item.minutes)}});
     if (item.after != "stay") {
         text = i18n.format("schedule_item_then", {{"item", text}, {"action", i18n.t("schedule_then_" + item.after)}});
+    }
+    if (schedule::isAlarm(item)) {
+        text = i18n.format("schedule_item_alarm", {{"item", text}});
     }
     return text;
 }
@@ -130,6 +136,10 @@ public:
             sizer->Add(control, 0, wxEXPAND | wxALL, 10);
             return control;
         };
+        wxArrayString kinds;
+        kinds.Add(wxU8(i18n_.t("schedule_kind_record")));
+        kinds.Add(wxU8(i18n_.t("schedule_kind_play")));
+        kindChoice_ = choice("schedule_kind_label", kinds);
         wxArrayString names;
         for (const auto& [url, name] : stations_) {
             names.Add(wxU8(name));
@@ -154,11 +164,8 @@ public:
             minutes.Add(wxString::Format("%02d", m));
         }
         minuteChoice_ = choice("schedule_minute_label", minutes);
-        wxArrayString durations;
-        for (const int value : schedule::durations()) {
-            durations.Add(wxU8(durationText(i18n_, value)));
-        }
-        durationChoice_ = choice("schedule_duration_label", durations);
+        durationChoice_ = choice("schedule_duration_label", wxArrayString());
+        fillDurations(false);
         wxArrayString repeatLabels;
         for (const auto& repeat : schedule::repeats()) {
             repeatLabels.Add(wxU8(i18n_.t("schedule_repeat_" + repeat)));
@@ -174,8 +181,9 @@ public:
         const std::tm nextHour = localTime(now_ + 3600);
         dayChoice_->SetSelection(nextHour.tm_yday == localTime(now_).tm_yday ? 0 : 1);
         hourChoice_->SetSelection(nextHour.tm_hour);
-        const auto& list = schedule::durations();
-        const auto minutesIt = std::find(list.begin(), list.end(), static_cast<int>(settings.number("radio_schedule_minutes", 60)));
+        const auto& list = durationValues_;
+        recordMinutes_ = static_cast<int>(settings.number("radio_schedule_minutes", 60));
+        const auto minutesIt = std::find(list.begin(), list.end(), recordMinutes_);
         durationChoice_->SetSelection(minutesIt == list.end() ? 3 : static_cast<int>(minutesIt - list.begin()));
         const auto& actions = schedule::afterActions();
         const auto afterIt = std::find(actions.begin(), actions.end(), settings.text("radio_schedule_after", "stay"));
@@ -196,12 +204,44 @@ public:
         CenterOnParent();
         SetEscapeId(wxID_CANCEL);
         ok->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { onOk(); });
-        stationChoice_->SetFocus();
+        // المنبّه: مدته «حتى أوقفها» أولًا، وما بعده لا يُختار حينها
+        kindChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+            const bool alarm = kindChoice_->GetSelection() == 1;
+            fillDurations(alarm);
+            const auto& list = durationValues_;
+            const auto it = std::find(list.begin(), list.end(), alarm ? 0 : recordMinutes_);
+            durationChoice_->SetSelection(it == list.end() ? 0 : static_cast<int>(it - list.begin()));
+            syncAfter();
+        });
+        durationChoice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { syncAfter(); });
+        kindChoice_->SetFocus();
     }
 
     std::optional<schedule::Schedule> result() const { return result_; }
 
 private:
+    bool alarm() const { return kindChoice_->GetSelection() == 1; }
+    int chosenMinutes() const {
+        const int index = std::max(0, durationChoice_->GetSelection());
+        return index < static_cast<int>(durationValues_.size()) ? durationValues_[static_cast<std::size_t>(index)] : 60;
+    }
+    void fillDurations(bool forAlarm) {
+        durationValues_.clear();
+        if (forAlarm) {
+            durationValues_.push_back(0);
+        }
+        for (const int value : schedule::durations()) {
+            durationValues_.push_back(value);
+        }
+        wxArrayString labels;
+        for (const int value : durationValues_) {
+            labels.Add(wxU8(durationText(i18n_, value)));
+        }
+        durationChoice_->Set(labels);
+        durationChoice_->SetSelection(0);
+    }
+    void syncAfter() { afterChoice_->Enable(!(alarm() && chosenMinutes() == 0)); }
+
     double chosenStart() const {
         std::tm moment = localTime(days_[static_cast<std::size_t>(std::max(0, dayChoice_->GetSelection()))]);
         moment.tm_hour = hourChoice_->GetSelection();
@@ -213,10 +253,13 @@ private:
 
     void onOk() {
         const auto& [url, name] = stations_[static_cast<std::size_t>(std::max(0, stationChoice_->GetSelection()))];
-        auto item = schedule::newSchedule(
-            url, name, chosenStart(), schedule::durations()[static_cast<std::size_t>(durationChoice_->GetSelection())],
-            schedule::repeats()[static_cast<std::size_t>(repeatChoice_->GetSelection())],
-            schedule::afterActions()[static_cast<std::size_t>(afterChoice_->GetSelection())]);
+        const int minutes = chosenMinutes();
+        const std::string after = alarm() && minutes == 0
+                                      ? std::string("stay")
+                                      : schedule::afterActions()[static_cast<std::size_t>(afterChoice_->GetSelection())];
+        auto item = schedule::newSchedule(url, name, chosenStart(), minutes,
+                                          schedule::repeats()[static_cast<std::size_t>(repeatChoice_->GetSelection())],
+                                          after, alarm() ? "play" : "record");
         if (!schedule::isValid(item, nowSeconds())) {
             announce_(i18n_.t("schedule_err_past"));
             wxMessageBox(wxU8(i18n_.t("schedule_err_past")), wxU8(i18n_.t("schedule_add_title")), wxICON_WARNING, this);
@@ -233,6 +276,9 @@ private:
     double now_;
     std::vector<double> days_;
     std::optional<schedule::Schedule> result_;
+    std::vector<int> durationValues_;
+    int recordMinutes_ = 60;
+    wxChoice* kindChoice_ = nullptr;
     wxChoice* stationChoice_ = nullptr;
     wxChoice* dayChoice_ = nullptr;
     wxChoice* hourChoice_ = nullptr;
@@ -326,6 +372,27 @@ void MainWindow::checkSchedules() {
     for (auto item : radioSchedules()) {
         const auto current = schedule::state(item, now);
         const auto running = scheduledRunning_.find(item.id);
+        if (schedule::isAlarm(item)) {
+            const bool ringing = alarmsRunning_.count(item.id) > 0;
+            if (current == schedule::State::Active && !ringing && radioEnabled()) {
+                startAlarm(item);
+            }
+            if (current == schedule::State::Over) {
+                if (ringing) {
+                    finishAlarm(item);
+                    if (item.after != "stay" && item.minutes > 0 && after != "shutdown") {
+                        after = item.after;
+                    }
+                }
+                changed = true;
+                if (!schedule::advance(item, now)) {
+                    removed = true;
+                    continue;
+                }
+            }
+            kept.push_back(item);
+            continue;
+        }
         if (current == schedule::State::Active && running == scheduledRunning_.end() && radioEnabled()) {
             startScheduled(item);
         }
@@ -422,6 +489,11 @@ void MainWindow::removeSchedule(const std::string& id) {
         scheduledRunning_.erase(running);
         finishScheduled(recording, false);
     }
+    if (alarmsRunning_.erase(id)) {
+        alarmTimer_.Stop();
+        alarmShare_ = 1.0;
+        applyVolume();
+    }
     syncWindowsTasks();
 }
 
@@ -435,6 +507,8 @@ std::vector<std::pair<std::string, std::string>> MainWindow::radioScheduleList()
         std::string label = describe(i18n_, item);
         if (scheduledRunning_.count(item.id)) {
             label = i18n_.format("schedule_item_recording", {{"item", label}});
+        } else if (alarmsRunning_.count(item.id)) {
+            label = i18n_.format("schedule_item_ringing", {{"item", label}});
         }
         result.emplace_back(item.id, label);
     }

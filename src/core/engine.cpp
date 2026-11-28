@@ -610,7 +610,8 @@ int Engine::volume() const {
 
 void Engine::setVolume(int percent) {
     if (!impl_) return;
-    const int value = std::clamp(percent, 0, 100);
+    // فوق 100 تضخيم، لتوحيد علو المحطات الهادئة
+    const int value = std::clamp(percent, 0, 200);
     impl_->volume = value;
     std::lock_guard<std::mutex> lock(impl_->apiMutex);
     if (impl_->player) {

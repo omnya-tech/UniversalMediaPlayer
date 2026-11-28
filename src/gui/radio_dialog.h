@@ -74,6 +74,24 @@ public:
     virtual void radioPlayFile(const std::string& path) = 0;
     // إعدادات الراديو حُفظت من تبويبها
     virtual void radioSettingsSaved(bool enabled) = 0;
+
+    // سجل ما أُذيع، الأحدث أولًا، والرجوع إلى لحظة إذاعته في البث المحفوظ
+    struct AiredEntry {
+        std::string label;
+        double when = 0;
+        std::string url;
+        std::string station;
+        std::string title;
+    };
+    virtual std::vector<AiredEntry> radioAired() = 0;
+    virtual void radioGoToAired(const AiredEntry& entry) = 0;
+    virtual void radioClearAired() = 0;
+    // المحطة رقم number في المفضلة (Ctrl+Alt+1 إلى 9)
+    virtual void radioPlayFavorite(int number) = 0;
+    virtual void radioShowSleepTimer() = 0;
+    // المواعيد للتصدير والاستيراد؛ الاستيراد يرجع عدد المضاف
+    virtual nlohmann::ordered_json radioExportSchedules() = 0;
+    virtual std::size_t radioImportSchedules(const nlohmann::ordered_json& list) = 0;
 };
 
 // سطر المحطة: الاسم ثم البلد والصيغة والجودة، و«لا تعمل» إن كانت.

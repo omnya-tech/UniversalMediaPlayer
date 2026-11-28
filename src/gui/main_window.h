@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <optional>
 #include <chrono>
+#include <deque>
 #include <set>
 #include <string>
 #include <vector>
@@ -121,6 +122,13 @@ public:
     std::filesystem::path radioRecordingsDir() override;
     void radioPlayFile(const std::string& path) override { openPath(path); }
     void radioSettingsSaved(bool enabled) override;
+    std::vector<AiredEntry> radioAired() override;
+    void radioGoToAired(const AiredEntry& entry) override;
+    void radioClearAired() override;
+    void radioPlayFavorite(int number) override { playFavoriteNumber(number); }
+    void radioShowSleepTimer() override { showSleepTimer(); }
+    nlohmann::ordered_json radioExportSchedules() override;
+    std::size_t radioImportSchedules(const nlohmann::ordered_json& list) override;
 
 private:
     enum {
@@ -398,6 +406,27 @@ private:
     void stopScheduledRecordings();
     void removeSchedule(const std::string& id);
     void showSchedules();
+
+    // إضافات الراديو (gui/main_window_radio_extras.cpp).
+    struct AiredItem {
+        double when = 0;
+        std::string url;
+        std::string station;
+        std::string title;
+    };
+    void loadAired();
+    void saveAired();
+    void onAiredTitle(const std::string& title);
+    void checkAlertWords(const std::string& station, const std::string& title);
+    void playFavoriteNumber(int number);
+    // الصوت المسموع: صوت المستخدم مضروبًا في علو المحطة وفي صعود المنبّه
+    int scaledVolume(int user) const;
+    void applyVolume();
+    void updateStationGain();
+    void measureStationLoudness();
+    void startAlarm(const ump::radio_schedule::Schedule& item);
+    void alarmTick();
+    void finishAlarm(const ump::radio_schedule::Schedule& item);
     void showRecorder();
     void announcePlaylistPosition();
     std::string playlistLastFolder() const;
@@ -539,6 +568,14 @@ private:
     wxTimer pruneTimer_;
     wxTimer diskTimer_;
     std::map<std::string, Recording> scheduledRunning_;
+    std::map<std::string, std::string> alarmsRunning_;  // المعرّف: الرابط
+    std::deque<AiredItem> aired_;
+    double stationGain_ = 1.0;
+    double alarmShare_ = 1.0;
+    std::string loudUrl_;
+    wxTimer loudTimer_;
+    wxTimer alarmTimer_;
+    std::chrono::steady_clock::time_point alarmStarted_;
     std::string afterActionPending_;
     wxTimer scheduleTimer_;
     wxTimer tasksTimer_;

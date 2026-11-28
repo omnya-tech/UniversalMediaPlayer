@@ -41,6 +41,10 @@ std::vector<Silence> findSilencesWith(const std::filesystem::path& path, std::op
                                       const std::function<void(std::vector<Silence>)>& partial,
                                       const std::function<void(double)>& progress);
 
+// علو الصوت بالديسيبل (متوسط طاقة النوافذ غير الصامتة) في أول maxSeconds من
+// الملف، أو لا شيء لو قلّ الصوت عن خمس ثوانٍ. لتوحيد علو محطات الراديو.
+std::optional<double> loudnessDb(const std::filesystem::path& path, double maxSeconds);
+
 // أول ترجمة نصية داخل الفيلم (SRT أو ASS أو mov_text أو WebVTT)؛ الصور لا تُقرأ.
 std::vector<Cue> embeddedCues(const std::filesystem::path& path);
 

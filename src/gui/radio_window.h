@@ -20,7 +20,7 @@ class RadioSettingsPanel;
 // بدل الأزرار. الاختصارات كاختصارات البرنامج نفسها، فلكل اختصار معنى واحد.
 class RadioWindow : public wxDialog {
 public:
-    enum Tab { kMine, kBrowse, kRecord, kHealth, kSettings };
+    enum Tab { kMine, kBrowse, kRecord, kHealth, kSettings, kAired };
     enum BrowseMode { kDirectory, kSearch };
     RadioWindow(wxWindow* parent, RadioHost& host, int tab, int browseMode = -1, const std::string& search = {});
     ~RadioWindow() override;
@@ -40,6 +40,7 @@ private:
     wxPanel* buildDirectory(wxWindow* parent);
     wxPanel* buildSearch(wxWindow* parent);
     wxPanel* buildRecord();
+    wxPanel* buildAired();
     void bindList(StationList& list);
     void selectTab(int tab, int browseMode = -1);
     void focusTab();
@@ -47,6 +48,20 @@ private:
     // محطاتي
     void refreshFavorites(int select = -1);
     void refreshRecent();
+    // مجموعات المفضلة
+    std::string currentGroup() const;
+    void fillGroups(const std::string& select);
+    void appendGroupCommands(wxMenu& menu, bool forStation);
+    bool runGroupCommand(int id, StationList* list);
+    void newGroup(StationList* list);
+    void renameGroup();
+    void deleteGroup();
+    void exportStations();
+    void importStations();
+    // ما أُذيع
+    void refreshAired(bool force = false);
+    void goToSelectedAired();
+    void copySelectedAired();
     // الدليل
     void fillCountries(const std::string& select);
     std::string selectedCountry() const;
@@ -145,6 +160,15 @@ private:
     wxButton* removeScheduleButton_ = nullptr;
     wxListBox* savedList_ = nullptr;
     std::vector<std::string> savedFiles_;
+    // مجموعات المفضلة
+    wxChoice* groupChoice_ = nullptr;
+    std::vector<std::string> groupNames_;  // الأول "" لكل المفضلة
+    // ما أُذيع والتنبيه
+    wxListBox* airedList_ = nullptr;
+    std::vector<RadioHost::AiredEntry> airedEntries_;
+    wxTextCtrl* alertText_ = nullptr;
+    wxCheckBox* alertRecord_ = nullptr;
+    wxButton* clearAired_ = nullptr;
     // صحة الروابط والإعدادات
     RadioTrackerPanel* tracker_ = nullptr;
     RadioSettingsPanel* radioSettings_ = nullptr;
