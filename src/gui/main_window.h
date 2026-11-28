@@ -401,7 +401,6 @@ private:
     // نافذة الخيارات (ToolsMixin._on_options)؛ tab: التبويب الذي تُفتح عليه.
     void showOptions(int tab = -1);
     MediaEditorFrame* ensureMediaEditor();
-    std::function<void()> releaseForEdit(const std::string& path);
     std::vector<std::string> registerEditorHotkeys();
     void unregisterEditorHotkeys(bool keepToggle);
     void setEditorHotkeysEnabled(bool enabled);

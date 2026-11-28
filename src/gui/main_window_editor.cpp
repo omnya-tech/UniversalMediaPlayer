@@ -14,17 +14,6 @@ namespace {
 
 wxString wxU8(const std::string& text) { return wxString::FromUTF8(text.c_str()); }
 
-bool sameFile(const std::string& a, const std::string& b) {
-    if (a.empty() || b.empty()) {
-        return false;
-    }
-    wxFileName first(wxU8(a));
-    wxFileName second(wxU8(b));
-    first.MakeAbsolute();
-    second.MakeAbsolute();
-    return first.GetFullPath().CmpNoCase(second.GetFullPath()) == 0;
-}
-
 std::string joinKeys(const std::vector<std::string>& keys) {
     std::string text;
     for (const auto& key : keys) {
@@ -48,38 +37,6 @@ void MainWindow::quickRecord() {
     }
 }
 
-std::function<void()> MainWindow::releaseForEdit(const std::string& path) {
-    // ويندوز لا يستبدل ملفًا يقفله VLC: يُفلت من المشغّل قبل حفظ بياناته
-    // ويعود بعدها من موضعه وبحاله، دون أن تتغير قائمته
-    if (currentPath_.empty() || ump::formats::isStreamUrl(currentPath_) || !sameFile(currentPath_, path)) {
-        return {};
-    }
-    const double position = engine_.position();
-    const bool wasPlaying = state_ == ump::PlayerState::Playing;
-    engine_.close();
-    const std::string reopenPath = currentPath_;
-    return [this, reopenPath, position, wasPlaying] {
-        if (closing_ || currentPath_ != reopenPath) {
-            return;
-        }
-        engine_.open(reopenPath, position);
-        if (!wasPlaying) {
-            const std::weak_ptr<std::atomic<bool>> alive = alive_;
-            wxTheApp->CallAfter([this, alive] {
-                wxTimer* timer = new wxTimer();
-                timer->Bind(wxEVT_TIMER, [this, alive, timer](wxTimerEvent&) {
-                    if (auto flag = alive.lock(); flag && *flag) {
-                        engine_.pause();
-                    }
-                    timer->Stop();
-                    wxTheApp->CallAfter([timer] { delete timer; });
-                });
-                timer->StartOnce(300);
-            });
-        }
-    };
-}
-
 MediaEditorFrame* MainWindow::ensureMediaEditor() {
     // الاختصارات الشبحية تنشئه مخفيًّا، والإغلاق يخفيه ولا يهدمه
     if (mediaEditor_) {
@@ -90,7 +47,8 @@ MediaEditorFrame* MainWindow::ensureMediaEditor() {
     hooks.onHotkeysToggled = [this](bool enabled) { setEditorHotkeysEnabled(enabled); };
     // «إعدادات المحرر» تفتح الخيارات على تبويبه
     hooks.openSettings = [this] { showOptions(OptionsDialog::kEditorTab); };
-    hooks.releaseElsewhere = [this](const std::string& path) { return releaseForEdit(path); };
+    // المحرر لا يمسّ المشغّل: لا يوقف ملفه ولا يغيّره. ملف مفتوح فيه لا تُحفظ
+    // بياناته حتى يُوقف تشغيله هناك (tags_err_in_use يقول ذلك)
     mediaEditor_ = new MediaEditorFrame(i18n_, settings_, std::move(hooks));
     return mediaEditor_;
 }
