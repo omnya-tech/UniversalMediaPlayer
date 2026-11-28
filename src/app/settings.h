@@ -140,6 +140,8 @@ public:
 
 private:
     nlohmann::ordered_json data_;
+    // الملف كما قُرئ أو كُتب آخر مرة: الفرق بينه وبين data_ هو ما غيّرته هذه النسخة
+    nlohmann::ordered_json baseline_;
     std::filesystem::path path_;
     mutable std::mutex mutex_;
     bool dirty_ = false;

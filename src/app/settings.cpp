@@ -91,6 +91,7 @@ void Settings::load() {
         }
         ensureDefaults();
         dirty_ = false;
+        baseline_ = data_;
     } catch (const std::exception& error) {
         logging::warning(std::string("تعذّر قراءة settings.json: ") + error.what());
     }
@@ -108,6 +109,35 @@ bool Settings::save() {
         std::filesystem::copy_file(path_, backup,
                                    std::filesystem::copy_options::overwrite_existing, error);
     }
+
+    // المحرر والمحول يعملان أحيانًا برنامجين مستقلين مع المشغّل على الملف نفسه:
+    // يُقرأ الملف من جديد ويُكتب فوقه ما غيّرته هذه النسخة وحده، فلا تمحو
+    // نسخةٌ ما غيّرته الأخرى (مواضع الاستماع مثلًا)
+    nlohmann::ordered_json merged = nlohmann::ordered_json::object();
+    {
+        std::ifstream current(path_, std::ios::binary);
+        if (current.is_open()) {
+            try {
+                nlohmann::ordered_json disk = nlohmann::ordered_json::parse(current);
+                if (disk.is_object()) {
+                    merged = std::move(disk);
+                }
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    for (auto& [key, value] : data_.items()) {
+        const bool changed = !baseline_.contains(key) || baseline_[key] != value;
+        if (changed || !merged.contains(key)) {
+            merged[key] = value;
+        }
+    }
+    for (auto& [key, value] : baseline_.items()) {
+        if (!data_.contains(key)) {
+            merged.erase(key);
+        }
+    }
+    data_ = merged;
 
     auto temporary = path_;
     temporary += L".tmp";
@@ -135,6 +165,7 @@ bool Settings::save() {
         return false;
     }
     dirty_ = false;
+    baseline_ = data_;
     return true;
 }
 
