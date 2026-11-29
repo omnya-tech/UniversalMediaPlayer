@@ -367,6 +367,8 @@
 {"editor_extract_name", "الصوت", "audio"},
 {"editor_fade_none", "بدون", "None"},
 {"editor_file_label", "الملف", "File"},
+{"editor_file_label_merge", "الملف الأول في الدمج", "First file in the merge"},
+{"editor_file_label_split_many", "الملف الأول في القائمة", "First file in the list"},
 {"editor_file_with_duration", "{name}، مدته {duration}", "{name}, length {duration}"},
 {"editor_files_added", "تمت إضافة {files}", "Added {files}"},
 {"editor_files_label", "الملفات", "Files"},

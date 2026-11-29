@@ -173,6 +173,35 @@ int media_editor_ui::FileList::add(const std::vector<std::string>& files) {
     return added;
 }
 
+void media_editor_ui::FileList::setMain(const std::string& previous, const std::string& path) {
+    if (path.empty() || path == previous) {
+        return;
+    }
+    const auto old = std::find(paths.begin(), paths.end(), previous);
+    const auto present = std::find(paths.begin(), paths.end(), path);
+    if (present != paths.end()) {
+        // في القائمة أصلًا: يبقى في مكانه، والسابق يخرج إن كان هناك
+        if (!previous.empty() && old != paths.end()) {
+            const int index = static_cast<int>(old - paths.begin());
+            paths.erase(old);
+            listbox->Delete(static_cast<unsigned>(index));
+        }
+        return;
+    }
+    if (!previous.empty() && old != paths.end()) {
+        const int index = static_cast<int>(old - paths.begin());
+        *old = path;
+        listbox->SetString(static_cast<unsigned>(index), wxU8(baseName(path)));
+        return;
+    }
+    paths.insert(paths.begin(), path);
+    listbox->Insert(wxU8(baseName(path)), 0);
+    wxArrayInt selections;
+    if (listbox->GetSelections(selections) == 0) {
+        listbox->SetSelection(0);
+    }
+}
+
 void media_editor_ui::FileList::remove() {
     wxArrayInt selections;
     listbox->GetSelections(selections);
@@ -353,14 +382,25 @@ void MediaEditorFrame::setSharedFile(const std::string& path) {
     for (auto& [page, field] : singleFiles_) {
         field->setPath(path);
     }
+    // وهو أول ملف في الدمج وفي تقسيم عدة ملفات
+    splitManyList_.setMain(sharedPath_, path);
+    mergeList_.setMain(sharedPath_, path);
+    sharedPath_ = path;
     sharedText_->SetValue(wxU8(durationText(path)));
 }
 
 void MediaEditorFrame::syncSharedFile() {
-    // الدمج وتقسيم عدة ملفات لهما قوائمهما: الخانة لا تخصهما
-    const bool single = singleFiles_.count(currentPage()) > 0;
-    sharedText_->Enable(single);
-    sharedButton_->Enable(single);
+    // في الدمج وتقسيم عدة ملفات الخانة هي الملف الأول في القائمة
+    const int page = currentPage();
+    const char* key = page == kMerge       ? "editor_file_label_merge"
+                      : page == kSplitMany ? "editor_file_label_split_many"
+                                           : "editor_file_label";
+    const wxString label = wxU8(i18n_.t(key));
+    if (sharedLabel_->GetLabel() != label) {
+        sharedLabel_->SetLabel(label);
+        sharedText_->SetName(label);
+        sharedLabel_->GetParent()->Layout();
+    }
 }
 
 void MediaEditorFrame::fileList(wxWindow* page, wxBoxSizer* sizer, const std::string& label, bool ordered,
@@ -461,7 +501,8 @@ void MediaEditorFrame::buildUi() {
 
     // الملف الواحد فوق التبويبات: كل عملية على ملف تعمل عليه
     auto* fileRow = new wxBoxSizer(wxHORIZONTAL);
-    fileRow->Add(new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_file_label"))), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    sharedLabel_ = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_file_label")));
+    fileRow->Add(sharedLabel_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     sharedText_ = new wxTextCtrl(panel, wxID_ANY, wxU8(i18n_.t("editor_no_file")), wxDefaultPosition, wxDefaultSize,
                                  wxTE_READONLY);
     sharedText_->SetName(wxU8(i18n_.t("editor_file_label")));
@@ -1368,8 +1409,6 @@ std::optional<std::string> MediaEditorFrame::askSavePath(const std::string& sugg
 void MediaEditorFrame::loadFile(const std::string& path) {
     // الملف في كل الصفحات، كأن المستخدم اختاره فيها
     setSharedFile(path);
-    splitManyList_.add({path});
-    mergeList_.add({path});
 }
 
 // ---------------------------------------------------------------- الاستماع

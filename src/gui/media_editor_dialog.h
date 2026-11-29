@@ -70,6 +70,8 @@ struct FileList {
     wxListBox* listbox = nullptr;
     std::vector<std::string> paths;
     int add(const std::vector<std::string>& files);
+    // الملف الرئيسي أول القائمة: يحل محل الرئيسي السابق في مكانه، وإلا يُوضع أولًا
+    void setMain(const std::string& previous, const std::string& path);
     void remove();
     void clearAll();
     void move(int step);
@@ -249,7 +251,9 @@ private:
     wxChoice* saveLocation_ = nullptr;
     wxButton* saveBrowse_ = nullptr;
     // ملف واحد لكل العمليات على ملف (الدمج وتقسيم عدة ملفات لهما قوائمهما)
+    wxStaticText* sharedLabel_ = nullptr;
     wxTextCtrl* sharedText_ = nullptr;
+    std::string sharedPath_;
     wxButton* sharedButton_ = nullptr;
     void setSharedFile(const std::string& path);
     void syncSharedFile();
