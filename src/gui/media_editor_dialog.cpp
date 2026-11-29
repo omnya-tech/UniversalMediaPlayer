@@ -340,26 +340,27 @@ void MediaEditorFrame::timeField(wxWindow* page, wxBoxSizer* sizer, const std::s
     sizer->Add(row, 0, wxLEFT | wxRIGHT | wxTOP, 12);
 }
 
-void MediaEditorFrame::singleFile(wxWindow* page, wxBoxSizer* sizer, SingleFile& field, std::function<void()> onChange) {
+void MediaEditorFrame::singleFile(wxWindow* page, wxBoxSizer*, SingleFile& field, std::function<void()> onChange) {
+    // ملف الصفحة من الخانة الواحدة فوق التبويبات (setSharedFile): هنا قيمته وحدها
     field.dialog = this;
     field.onChange = std::move(onChange);
-    sizer->Add(new wxStaticText(page, wxID_ANY, wxU8(i18n_.t("editor_file_label"))), 0, wxLEFT | wxRIGHT | wxTOP, 12);
-    auto* row = new wxBoxSizer(wxHORIZONTAL);
     field.text = new wxTextCtrl(page, wxID_ANY, wxU8(i18n_.t("editor_no_file")), wxDefaultPosition, wxDefaultSize,
                                 wxTE_READONLY);
-    field.text->SetName(wxU8(i18n_.t("editor_file_label")));
-    auto* button = new wxButton(page, wxID_ANY, wxU8(i18n_.t("editor_choose_file")));
-    button->Bind(wxEVT_BUTTON, [this, &field](wxCommandEvent&) {
-        const auto paths = askOpenFiles(false);
-        if (!paths.empty()) {
-            field.setPath(paths[0]);
-            announce(toU8(field.text->GetValue()));
-            playAdded(paths[0]);
-        }
-    });
-    row->Add(field.text, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-    row->Add(button, 0, wxALIGN_CENTER_VERTICAL);
-    sizer->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
+    field.text->Hide();
+}
+
+void MediaEditorFrame::setSharedFile(const std::string& path) {
+    for (auto& [page, field] : singleFiles_) {
+        field->setPath(path);
+    }
+    sharedText_->SetValue(wxU8(durationText(path)));
+}
+
+void MediaEditorFrame::syncSharedFile() {
+    // الدمج وتقسيم عدة ملفات لهما قوائمهما: الخانة لا تخصهما
+    const bool single = singleFiles_.count(currentPage()) > 0;
+    sharedText_->Enable(single);
+    sharedButton_->Enable(single);
 }
 
 void MediaEditorFrame::fileList(wxWindow* page, wxBoxSizer* sizer, const std::string& label, bool ordered,
@@ -458,6 +459,25 @@ void MediaEditorFrame::buildUi() {
     auto* panel = new wxPanel(this);
     auto* outer = new wxBoxSizer(wxVERTICAL);
 
+    // الملف الواحد فوق التبويبات: كل عملية على ملف تعمل عليه
+    auto* fileRow = new wxBoxSizer(wxHORIZONTAL);
+    fileRow->Add(new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_file_label"))), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    sharedText_ = new wxTextCtrl(panel, wxID_ANY, wxU8(i18n_.t("editor_no_file")), wxDefaultPosition, wxDefaultSize,
+                                 wxTE_READONLY);
+    sharedText_->SetName(wxU8(i18n_.t("editor_file_label")));
+    sharedButton_ = new wxButton(panel, wxID_ANY, wxU8(i18n_.t("editor_choose_file")));
+    sharedButton_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const auto paths = askOpenFiles(false);
+        if (!paths.empty()) {
+            setSharedFile(paths[0]);
+            announce(toU8(sharedText_->GetValue()));
+            playAdded(paths[0]);
+        }
+    });
+    fileRow->Add(sharedText_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    fileRow->Add(sharedButton_, 0, wxALIGN_CENTER_VERTICAL);
+    outer->Add(fileRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
+
     // أربعة تبويبات، وفي كل منها قائمة «العملية» تختار صفحتها
     notebook_ = new wxNotebook(panel, wxID_ANY);
     notebook_->SetName(wxU8(i18n_.t("editor_mode_label")));
@@ -532,11 +552,13 @@ void MediaEditorFrame::buildUi() {
     pageParent_ = nullptr;
     notebook_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& event) {
         updateRunLabel();
+        syncSharedFile();
         event.Skip();
     });
     singleFiles_ = {{kSplit, &splitFile_},     {kSegments, &segmentsFile_}, {kAutoSplit, &autoFile_},
                     {kSilence, &silenceFile_}, {kTags, &tagsFile_},         {kEnhance, &enhanceFile_},
                     {kCutOut, &cutOutFile_},   {kChapters, &chaptersFile_}, {kExtract, &extractFile_}};
+    syncSharedFile();
     outer->Add(notebook_, 1, wxEXPAND | wxALL, 8);
     auto* marksHint = new wxStaticText(panel, wxID_ANY, wxU8(i18n_.t("editor_marks_hint")));
     outer->Add(marksHint, 0, wxLEFT | wxRIGHT, 12);
@@ -1036,6 +1058,7 @@ void MediaEditorFrame::onOperationChosen(int tab) {
     settings_.setNumber(("editor_last_operation_" + std::to_string(tab)).c_str(), index);
     settings_.save();
     updateRunLabel();
+    syncSharedFile();
 }
 
 void MediaEditorFrame::updateRunLabel() {
@@ -1344,9 +1367,7 @@ std::optional<std::string> MediaEditorFrame::askSavePath(const std::string& sugg
 
 void MediaEditorFrame::loadFile(const std::string& path) {
     // الملف في كل الصفحات، كأن المستخدم اختاره فيها
-    for (auto& [page, field] : singleFiles_) {
-        field->setPath(path);
-    }
+    setSharedFile(path);
     splitManyList_.add({path});
     mergeList_.add({path});
 }

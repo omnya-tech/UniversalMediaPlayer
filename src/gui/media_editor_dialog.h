@@ -248,6 +248,11 @@ private:
     wxTimer livePitchTimer_;
     wxChoice* saveLocation_ = nullptr;
     wxButton* saveBrowse_ = nullptr;
+    // ملف واحد لكل العمليات على ملف (الدمج وتقسيم عدة ملفات لهما قوائمهما)
+    wxTextCtrl* sharedText_ = nullptr;
+    wxButton* sharedButton_ = nullptr;
+    void setSharedFile(const std::string& path);
+    void syncSharedFile();
     std::optional<std::filesystem::path> askedFolder_;
     std::string savedFolder_;
     bool hotkeysEnabled_ = true;
