@@ -99,6 +99,12 @@ struct LivePitch::Impl {
     float limiterGain = 1.0f;  // في خيط المعالجة وحده
     std::atomic<float> level{1.0f};
     std::atomic<bool> muted{false};
+    // بلا ترقيق يخرج الملف نفسه مؤخَّرًا بقدر تأخير المكتبة (dry)، والمكتبة تعمل
+    // معه فتبقى جاهزة: الانتقال بينهما مزج قصير بلا انقطاع ولا قفزة في الوقت
+    std::vector<std::deque<float>> dry;
+    float wetMix = 0.0f;  // في خيط المعالجة وحده: 0 الأصل، 1 المرقَّق
+    // للتشخيص: OMNYA_LIVE_DUMP مسار ملف يُكتب فيه ما يخرج إلى الجهاز (float بقناتين)
+    FILE* dump = nullptr;
 
     static int callback(const void*, void* output, unsigned long frames, const PaStreamCallbackTimeInfo*,
                         PaStreamCallbackFlags, void* data) {
@@ -172,19 +178,59 @@ void LivePitch::Impl::work() {
                 auto& channel = in[static_cast<std::size_t>(c)];
                 channel.resize(kChunk);
                 for (std::size_t i = 0; i < kChunk; ++i) {
-                    channel[i] = chunk[i * kChannels + static_cast<std::size_t>(c)];
+                    // عينة غير صالحة تفسد حالة المكتبة كلها بعدها
+                    const float value = chunk[i * kChannels + static_cast<std::size_t>(c)];
+                    channel[i] = std::isfinite(value) ? value : 0.0f;
                 }
                 out[static_cast<std::size_t>(c)].assign(kChunk, 0.0f);
             }
             stretch.process(in, static_cast<int>(kChunk), out, static_cast<int>(kChunk));
-            // الرفع ثم المحدد: سقف 0.97، يهبط فورًا عند القمة ويعود في نحو 80 م.ث
+            // الأصل مؤخَّرًا بقدر المكتبة نفسه
+            const std::size_t delay = static_cast<std::size_t>(stretch.inputLatency() + stretch.outputLatency());
+            for (int c = 0; c < kChannels; ++c) {
+                auto& line = dry[static_cast<std::size_t>(c)];
+                auto& channel = in[static_cast<std::size_t>(c)];
+                for (std::size_t i = 0; i < kChunk; ++i) {
+                    line.push_back(channel[i]);
+                    float value = 0.0f;
+                    if (line.size() > delay) {
+                        value = line.front();
+                        line.pop_front();
+                    }
+                    channel[i] = value;  // صار in هو الأصل المؤخَّر
+                }
+            }
+            const float target = semitones.load() != 0.0 ? 1.0f : 0.0f;
+            const float step = 1.0f / static_cast<float>(kChunk);
+            // الرفع ثم المحدد: سقف 0.97، يهبط فورًا عند القمة ويعود في نحو 80 م.ث.
+            // الأصل بلا رفع لا يمر بالمحدد، فيخرج كما هو تمامًا
             const double db = gainDb.load();
             const float gain = static_cast<float>(std::pow(10.0, db / 20.0));
             const float release = 1.0f - std::exp(-1.0f / (0.08f * kRate));
             for (std::size_t i = 0; i < kChunk; ++i) {
+                if (wetMix < target) {
+                    wetMix = std::min(target, wetMix + step);
+                } else if (wetMix > target) {
+                    wetMix = std::max(target, wetMix - step);
+                }
+                const bool untouched = wetMix == 0.0f && db == 0.0;
                 float peak = 0.0f;
                 for (int c = 0; c < kChannels; ++c) {
-                    peak = std::max(peak, std::abs(out[static_cast<std::size_t>(c)][i] * gain));
+                    // الأصل وحده بلا ضرب: ما تخرجه المكتبة لا يمس الأصل
+                    const float plain = in[static_cast<std::size_t>(c)][i];
+                    const float shifted = out[static_cast<std::size_t>(c)][i];
+                    const float mixed = wetMix == 0.0f   ? plain
+                                        : wetMix == 1.0f ? shifted
+                                                         : plain * (1.0f - wetMix) + shifted * wetMix;
+                    out[static_cast<std::size_t>(c)][i] = mixed;
+                    peak = std::max(peak, std::abs(mixed * gain));
+                }
+                if (untouched) {
+                    limiterGain = 1.0f;
+                    for (int c = 0; c < kChannels; ++c) {
+                        processed[i * kChannels + static_cast<std::size_t>(c)] = out[static_cast<std::size_t>(c)][i];
+                    }
+                    continue;
                 }
                 const float wanted = peak > 0.97f ? 0.97f / peak : 1.0f;
                 limiterGain = wanted < limiterGain ? wanted : limiterGain + (wanted - limiterGain) * release;
@@ -197,6 +243,9 @@ void LivePitch::Impl::work() {
         std::lock_guard<std::mutex> lock(bufferMutex);
         if (started == generation) {
             buffered.insert(buffered.end(), processed.begin(), processed.end());
+            if (dump) {
+                std::fwrite(processed.data(), sizeof(float), processed.size(), dump);
+            }
         }
     }
 }
@@ -206,6 +255,10 @@ LivePitch::LivePitch(const std::string& deviceId) : impl_(std::make_unique<Impl>
     impl_->stretch.presetDefault(kChannels, static_cast<float>(kRate));
     impl_->in.assign(kChannels, {});
     impl_->out.assign(kChannels, {});
+    impl_->dry.assign(kChannels, {});
+    if (const wchar_t* path = _wgetenv(L"OMNYA_LIVE_DUMP"); path && *path) {
+        impl_->dump = _wfopen(path, L"wb");
+    }
 }
 
 bool LivePitch::Impl::openStream() {
@@ -272,6 +325,9 @@ LivePitch::~LivePitch() {
         Pa_StopStream(impl_->stream);
         Pa_CloseStream(impl_->stream);
     }
+    if (impl_->dump) {
+        std::fclose(impl_->dump);
+    }
 }
 
 bool LivePitch::start() { return impl_->openStream(); }
@@ -333,6 +389,9 @@ void LivePitch::flush() {
     }
     std::lock_guard<std::mutex> lock(impl_->processMutex);
     impl_->stretch.reset();
+    for (auto& line : impl_->dry) {
+        line.clear();
+    }
 }
 
 void LivePitch::volume(float level, bool mute) {
