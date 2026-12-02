@@ -1658,7 +1658,6 @@ void RadioWindow::onCharHook(wxKeyEvent& event) {
     const int key = event.GetKeyCode();
     const bool ctrl = event.ControlDown();
     const bool alt = event.AltDown();
-    const bool shift = event.ShiftDown();
     wxWindow* focused = FindFocus();
     StationList* list = focusedList();
     const bool enter = key == WXK_RETURN || key == WXK_NUMPAD_ENTER;

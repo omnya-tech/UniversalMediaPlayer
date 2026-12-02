@@ -80,6 +80,23 @@ foreach ($arch in @("x64", "x86")) {
     }
 }
 
+# تراخيص المكتبات كما وردت مع كل حزمة: من vcpkg للنسختين، ومن third_party
+Say "جمع التراخيص / Collecting licenses"
+$licenses = Join-Path $bin "licenses"
+if (Test-Path $licenses) { Remove-Item -Recurse -Force $licenses }
+New-Item -ItemType Directory -Force $licenses | Out-Null
+foreach ($triplet in @("x64\x64-windows-static", "x86\x86-windows-static")) {
+    $share = Join-Path $root "vcpkg_installed\$triplet\share"
+    if (-not (Test-Path $share)) { continue }
+    Get-ChildItem $share -Directory | ForEach-Object {
+        $copyright = Join-Path $_.FullName "copyright"
+        if (Test-Path $copyright) { Copy-Item $copyright (Join-Path $licenses "$($_.Name).txt") -Force }
+    }
+}
+Copy-Item (Join-Path $root "third_party\signalsmith\signalsmith-stretch\LICENSE.txt") (Join-Path $licenses "signalsmith-stretch.txt")
+Copy-Item (Join-Path $root "third_party\signalsmith\signalsmith-linear\LICENSE.txt") (Join-Path $licenses "signalsmith-linear.txt")
+if ((Get-ChildItem $licenses).Count -lt 10) { Fail "تراخيص المكتبات ناقصة في $licenses" }
+
 Say "بناء المثبّت / Compiling the installer"
 & $iscc "/Q" "/DAppVersion=$version" (Join-Path $installerDir "UniversalMediaPlayer.iss")
 if ($LASTEXITCODE -ne 0) { Fail "فشل بناء المثبّت / Installer build failed." }

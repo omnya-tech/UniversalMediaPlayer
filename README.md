@@ -1,66 +1,57 @@
-# Universal Media Player — C++
+# مشغل الوسائط الشامل (Universal Media Player)
 
-إعادة بناء مشغل الوسائط الشامل بلغة C++ بنفس مزايا إصدار Python 1.6.0.
+مشغل وسائط لويندوز مصمَّم أولًا لمستخدمي قارئات الشاشة: كل نافذة فيه تُقرأ
+بـ NVDA وJAWS وNarrator، وكل أمر له اختصار، والبرنامج يعلن ما يحدث بصوت قارئ
+الشاشة نفسه. الواجهة بالعربية والإنجليزية.
 
-## الاختيارات التقنية
+[English below](#english)
 
-- **C++20** و**MSVC 2022**.
-- **wxWidgets 3.2/3.3** للواجهة: عناصر Win32 أصلية، فلذلك NVDA وJAWS يقرآنها
-  مثل النسخة الحالية، ودعم RTL للعربية من نفس المكتبة.
-- **libVLC 3.0.x** كمحرك التشغيل، بنفس نسخة `resources/vlc` المستخدمة في
-  النسخة البايثون.
-- **FFmpeg (libav*)** للمحرر والمحوّل والمسجّل لاحقًا.
-- **CMake + vcpkg** لبناء قابل للتكرار.
-- **Inno Setup** للمثبّت، بنفس فكرة `omnya_player_installer.iss`.
+## التنزيل
 
-## المجلدات
+آخر إصدار من صفحة [الإصدارات](https://github.com/omnya-tech/UniversalMediaPlayer/releases/latest):
+ملف `Universal_Media_Player_Setup_<الإصدار>.exe`. المثبّت واحد للنسختين، ويثبّت
+نسخة 64 بت أو 32 بت حسب الجهاز، على ويندوز 7 SP1 فأحدث.
 
-```
-src/app        الإقلاع، الإعدادات، السجل، اللغة، النسخة الواحدة (IPC)
-src/core       المحرك (libVLC)، قوائم التشغيل، الصيغ وملفات m3u/pls
-src/gui        النافذة الرئيسية
-src/accessibility  إعلانات NVDA وJAWS وإشعارات UIA (Narrator)
-resources      الأيقونات وVLC
-tools          سكربتات تجهيز الاعتماديات (setup_deps.ps1)
-```
+من عنده إصدار سابق (ومنه نسخة البايثون 1.5.0) يصله التحديث من البرنامج نفسه،
+والمثبّت يحل محل القديم ويُبقي الإعدادات والمحطات والسجل كما هي.
 
-## حالة المشروع
+## ما فيه
 
-- [x] هيكل CMake والمشروع المستقل، ويُبنى بلا أخطاء ولا تحذيرات (/W4).
-- [x] النافذة الرئيسية: قوائم بحروف وصول، اتجاه RTL للعربية، شريط موضع يقرأ الوقت.
-- [x] محرك libVLC وتشغيل ملف أو مجلد أو قائمة m3u/pls أو رابط.
-- [x] الإعدادات المشتركة مع النسخة البايثون: الاستكمال، الملفات الأخيرة، خطوات
-      التقديم، سرعة كل ملف، حجم النافذة وموضعها.
-- [x] الإعلانات لقارئات الشاشة: NVDA ثم JAWS ثم UIA.
-- [ ] اختبارات الوحدات (Catch2 في مجلد `tests/`، لم يُنشأ بعد).
-- [ ] بقية مزايا 1.6.0: الخيارات، الراديو، المحوّل، المحرر، المسجّل.
+- **التشغيل:** أي ملف صوت أو فيديو، والمجلدات وقوائم التشغيل والروابط. الاستئناف
+  من حيث توقفت، والتقديم المتواصل، وتكرار جزء، وتخطي السكوت، والسرعة، والعلامات،
+  وفصول الكتب الصوتية، وقراءة ترجمة الأفلام بقارئ الشاشة، والمعادل الصوتي، ومؤقت
+  النوم.
+- **الراديو:** محطات كل البلاد من الأدلة المجانية بلا بحث، والبحث في خمسة أدلة
+  معًا، والمفضلة ومجموعاتها، والرجوع في البث كأنه ملف، والتسجيل كما ترسله الإذاعة،
+  والتسجيل والمنبّه في مواعيد يفتح لها ويندوز البرنامج، وسجل ما أُذيع والتنبيه عند
+  كلمة، وتوحيد علو الصوت بين المحطات، ومتتبع يصلح الروابط التالفة.
+- **محرر الوسائط:** القص والدمج والتقسيم التلقائي وحذف السكوت وحذف جزء وتحسين
+  الصوت والترقيق المسموع أثناء التشغيل وبيانات الملف وغلافه والفصول واستخراج
+  الصوت، بلا فقد في الجودة كلما أمكن.
+- **محوّل الصيغ:** للملفات والمجلدات، وبلا إعادة ترميز حين تكفي الصيغة.
+- **مسجّل الصوت:** المايكروفون وصوت الجهاز معًا، وتنقية الصوت، والتسجيل عند الكلام
+  فقط، وتحذير من الصوت العالي يسمعه الكفيف ولا يلتقطه المايكروفون.
 
-## البناء
+دليل الاستخدام الكامل داخل البرنامج بـ F1.
 
-افتح `build.bat` بالدبل كليك، أو شغّله من الطرفية. أول مرة يجهّز المكتبات بنفسه (vcpkg وwxWidgets الثابتة وVLC لكل معمارية)، وده ممكن ياخد نص ساعة.
+## البناء من المصدر
+
+البرنامج مكتوب بـ C++20 ويُبنى بـ MSVC 2022. المكتبات من vcpkg (wxWidgets
+وFFmpeg وPortAudio وnlohmann json)، ومحرك التشغيل libVLC 3.0، والمثبّت بـ
+Inno Setup 6.
+
+افتح `build.bat` بالدبل كليك، أو شغّله من الطرفية. أول مرة يجهّز المكتبات بنفسه
+(vcpkg وwxWidgets الثابتة وVLC لكل معمارية)، وهذا قد يأخذ نصف ساعة.
 
 | الأمر | ما يفعله |
 |---|---|
 | `build.bat` | بناء نسختي 64 و32 بت في `bin` |
-| `build.bat x64` | نسخة 64 بت بس |
-| `build.bat x86` | نسخة 32 بت بس (ويندوز 7 فأحدث) |
+| `build.bat x64` | نسخة 64 بت وحدها |
+| `build.bat x86` | نسخة 32 بت وحدها (ويندوز 7 فأحدث) |
 | `build.bat clean` | حذف مجلدات البناء ثم البناء من الصفر |
-| `build.bat debug` | نسخة Debug بـ 64 بت للتطوير، في `build` بس |
-| `build.bat help` | عرض الخيارات |
-
-يمكن الجمع بين الخيارات، مثل `build.bat clean x86`.
-
-شكل مجلد `bin` بعد البناء:
-
-```text
-bin\
-  UniversalMediaPlayer-x64.exe        wxWidgets ومكتبة C++ مدمجين فيه
-  UniversalMediaPlayer-win7-x86.exe
-  nvdaControllerClient64.dll
-  nvdaControllerClient32.dll
-  vlc-x64\                            محرك VLC للنسخة 64 بت
-  vlc-x86\                            محرك VLC للنسخة 32 بت
-```
+| `build.bat debug` | نسخة Debug بـ 64 بت للتطوير، في `build` وحده |
+| `build_installer.bat` | المثبّت في `installer_output` (يبني البرنامجين أولًا إن لم يكونا مبنيين) |
+| `build_installer.bat rebuild` | يبني البرنامجين من جديد ثم المثبّت |
 
 البناء اليدوي بدون السكربت:
 
@@ -71,6 +62,53 @@ cmake --build --preset msvc-x64-release
 cmake --install build\msvc-x64-release --config Release --prefix bin
 ```
 
+### المجلدات
+
+```text
+src/app            الإقلاع، والإعدادات، والسجل، واللغة والنصوص، والنسخة الواحدة، والاختصارات
+src/core           المحرك (libVLC)، والراديو، والمحرر، والمحوّل، والمسجّل، ومعالجة الصوت
+src/gui            النوافذ
+src/accessibility  الإعلانات لـ NVDA وJAWS وإشعارات UIA
+installer          إعداد Inno Setup
+tests              اختبارات المحرر والمحوّل (editor_core_test)
+third_party        Signalsmith Stretch وLinear (الترقيق)
+tools              تجهيز الاعتماديات وتوليد النصوص والدليل
+```
+
+## الإصدارات السابقة
+
+الإصدارات حتى 1.5.0 كانت بلغة بايثون، ومصدرها في فرع
+[`release-1.5.0`](https://github.com/omnya-tech/UniversalMediaPlayer/tree/release-1.5.0).
+من 1.6.0 صار البرنامج بـ C++، بالمزايا نفسها وأكثر.
+
 ## الترخيص
 
-GNU GPL v3، مثل النسخة الأصلية.
+GNU GPL الإصدار الثالث (`LICENSE`). تراخيص المكتبات المضمَّنة في `THIRD-PARTY.md`.
+
+---
+
+<a id="english"></a>
+
+## English
+
+Universal Media Player is a Windows media player designed first for screen
+reader users: every window reads well with NVDA, JAWS and Narrator, every
+command has a shortcut, and the program announces what happens through the
+screen reader itself. The interface is in Arabic and English.
+
+- **Download:** the latest `Universal_Media_Player_Setup_<version>.exe` from
+  [Releases](https://github.com/omnya-tech/UniversalMediaPlayer/releases/latest).
+  One installer for 64-bit and 32-bit Windows 7 SP1 or later. Earlier versions,
+  including the Python 1.5.0, update from inside the program and keep their
+  settings.
+- **Features:** playback of any audio or video file with resume, bookmarks,
+  audiobook chapters, spoken subtitles and skip silence; a radio with stations
+  from free directories, favorites and groups, going back in the broadcast,
+  recording, scheduled recordings and alarms, an on air log and word alerts; a
+  media editor, a format converter and an audio recorder. The full guide is
+  inside the program (F1).
+- **Building:** C++20 with MSVC 2022, libraries from vcpkg, libVLC 3.0 and
+  Inno Setup 6. Run `build.bat`, then `build_installer.bat`.
+- **Earlier versions:** up to 1.5.0 the program was written in Python; that
+  source is on the `release-1.5.0` branch.
+- **License:** GNU GPL v3. Third-party licenses are in `THIRD-PARTY.md`.

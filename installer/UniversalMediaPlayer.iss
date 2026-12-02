@@ -83,6 +83,7 @@ Source: "{#BinDir}\vlc-x86\*"; DestDir: "{app}\vlc-x86"; Check: not Is64BitInsta
 Source: "{#BinDir}\resources\*"; DestDir: "{app}\resources"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [InstallDelete]
 ; ما تركه الإصدار السابق (البايثون) في المجلد: مكتباته وVLC في _internal

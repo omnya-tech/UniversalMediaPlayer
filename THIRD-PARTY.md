@@ -4,104 +4,77 @@
 **GNU GPL الإصدار الثالث** (انظر `LICENSE`): لك أن تستعمله وتنسخه وتعدّله
 وتوزّعه بشروط الرخصة، وهو يُقدَّم **بلا أي ضمان**.
 
-هذا الملف يسرد المكوّنات الخارجية التي تُوزَّع داخل النسخة التنفيذية
-وتراخيصها. نصوص التراخيص في مجلد `licenses` بجانب البرنامج:
+هذا الملف يسرد المكوّنات الخارجية التي تُوزَّع مع البرنامج وتراخيصها. نصوص
+التراخيص كما وردت مع كل مكتبة في مجلد `licenses` بجانب البرنامج، ويجمعها
+`build_installer.bat` من حزم vcpkg عند بناء المثبّت.
 
-- `LICENSE` — GPL v3 (رخصة البرنامج، وتغطي كذلك ما رُخّص تحت GPL v2 «أو أي إصدار لاحق»)
-- `licenses/LGPL-3.0.txt` و`licenses/LGPL-2.1.txt` — للمكتبات تحت LGPL
-- `licenses/Apache-2.0.txt` — لمكتبة opencore-amr
-- `licenses/NVDA-LICENSE-NOTICE.md` — بيان مكتبة NVDA
-- `licenses/<الحزمة>/` — ملفات الترخيص كما وردت في حزم بايثون نفسها (تُنسخ عند البناء)
+## مكتبات مدمجة في البرنامج نفسه
 
-## مكتبات بايثون ومكتبات النظام
+البرنامج مبني بـ C++ ومربوط بهذه المكتبات ربطًا ثابتًا (داخل الملف التنفيذي)،
+من vcpkg:
+
+| المكوّن | الإصدار | الاستعمال | الترخيص | المصدر |
+|---|---|---|---|---|
+| wxWidgets | 3.3.3 | الواجهة | wxWindows Library Licence | <https://www.wxwidgets.org/> |
+| FFmpeg (avcodec وavformat وavfilter وavutil وswresample وswscale) | 9.0.2 | المحرر والمحوّل والمسجّل وقياس الصوت | **GPL v2 أو لاحق** (مبني بخيار gpl) | <https://ffmpeg.org/> |
+| x264 | 0.165 | ترميز فيديو H.264 | **GPL v2 أو لاحق** | <https://www.videolan.org/developers/x264.html> |
+| LAME (mp3lame) | 3.100 | ترميز MP3 | LGPL v2 أو لاحق | <https://lame.sourceforge.io/> |
+| libvpx | 1.16.0 | صيغتا VP8 وVP9 | BSD-3-Clause | <https://chromium.googlesource.com/webm/libvpx> |
+| Opus | 1.6.1 | صيغة Opus | BSD-3-Clause | <https://opus-codec.org/> |
+| libvorbis وlibogg | 1.3.7 و1.3.6 | صيغة Ogg Vorbis | BSD-3-Clause | <https://xiph.org/> |
+| libwebp | 1.6.0 | صور WebP (أغلفة الملفات) | BSD-3-Clause | <https://chromium.googlesource.com/webm/libwebp> |
+| PortAudio | 19.7 | أجهزة الصوت في المسجّل والترقيق الحي | MIT | <https://www.portaudio.com/> |
+| nlohmann json | 3.12.0 | الإعدادات وملفات البيانات | MIT | <https://github.com/nlohmann/json> |
+| libpng وlibjpeg-turbo وlibtiff وlibspng وnanosvg | | صور الواجهة (عبر wxWidgets) | رخص libpng وIJG/BSD وlibtiff وBSD-2 وzlib | روابطها في `licenses` |
+| expat وPCRE2 وzlib وliblzma | | مكتبات مساعدة لـ wxWidgets وFFmpeg | MIT وBSD-3 مع استثناء وzlib وBSD-0 | روابطها في `licenses` |
+
+ومكتبتان تُنسخان كما هما في `third_party/signalsmith` (ترقيق الصوت مع الحفاظ
+على نبرة الصوت):
+
+| المكوّن | الإصدار | الترخيص | المصدر |
+|---|---|---|---|
+| Signalsmith Stretch | 1.4.0 | MIT | <https://github.com/Signalsmith-Audio/signalsmith-stretch> |
+| Signalsmith Linear | 0.6.4 | MIT | <https://github.com/Signalsmith-Audio/linear> |
+
+## مكتبات تُشحن بجانب البرنامج
 
 | المكوّن | الترخيص | المصدر |
 |---|---|---|
-| Python | PSF License | <https://www.python.org/> |
-| wxPython وwxWidgets | wxWindows Library Licence | <https://wxpython.org/> |
-| python-vlc | LGPL v2.1 أو لاحق | <https://github.com/oaubert/python-vlc> |
-| libVLC (libvlc.dll وlibvlccore.dll والإضافات) | LGPL v2.1 أو لاحق (بعض الإضافات GPL v2 أو لاحق) | <https://code.videolan.org/videolan/vlc> |
-| PyAV | BSD-3-Clause | <https://github.com/PyAV-Org/PyAV> |
-| sounddevice | MIT | <https://github.com/spatialaudio/python-sounddevice> |
-| PortAudio (libportaudio64bit.dll داخل sounddevice) | MIT | <https://www.portaudio.com/> |
-| numpy | BSD-3-Clause مع مكوّنات 0BSD وMIT وZlib وCC0 | <https://numpy.org/> |
-| cffi | MIT-0 | <https://github.com/python-cffi/cffi> |
-| pycparser | BSD-3-Clause | <https://github.com/eliben/pycparser> |
-| nvdaControllerClient.dll (NVDA) | GPL v2 أو لاحق، مع استثناءين | <https://github.com/nvaccess/nvda> |
-| accessible_output2 (الإعلانات لـ JAWS وZDSR وSystem Access وDolphin وغيرها، ومعها مكتبات هذه القارئات التي توزّعها الحزمة) | MIT | <https://github.com/accessibleapps/accessible_output2> |
+| libVLC 3.0.23 (libvlc.dll وlibvlccore.dll والإضافات في `vlc-x64` أو `vlc-x86`) | LGPL v2.1 أو لاحق (بعض الإضافات GPL v2 أو لاحق) | <https://code.videolan.org/videolan/vlc> |
+| nvdaControllerClient (NVDA) | GPL v2 أو لاحق، مع استثناءين | <https://github.com/nvaccess/nvda> |
 
-من PortAudio تُشحن نسخة ويندوز 64 بت وحدها. النسخ التي فيها دعم ASIO (برخصة
-Steinberg مستقلة) ونسخ الأنظمة الأخرى تُستبعد عند البناء (`omnya_player.spec`)،
-والبرنامج لا يستعمل ASIO.
+ملفات VLC **مستثناة من المستودع** في `.gitignore`. يُنزّلها `tools/setup_deps.ps1`
+من الموقع الرسمي لـ VideoLAN عند أول بناء.
 
-## FFmpeg والمكتبات المضمَّنة مع PyAV
-
-PyAV يحمل نسخته من FFmpeg ومكتبات الترميز في مجلد `av.libs`. FFmpeg نفسه مبني
-تحت **LGPL v3 أو لاحق** (`--enable-version3`، متحقَّق منه من إعدادات البناء
-داخل PyAV 18.1). ومعه:
-
-| المكتبة | الاستعمال في البرنامج | الترخيص |
-|---|---|---|
-| FFmpeg (avcodec وavformat وavfilter وavutil وswresample وswscale وavdevice) | فك الترميز والتحويل والقص وفلاتر تحسين الصوت | LGPL v3 أو لاحق |
-| x264 (libx264) | ترميز فيديو H.264 | **GPL v2 أو لاحق** |
-| x265 (libx265) | ترميز فيديو H.265 | **GPL v2 أو لاحق** |
-| LAME (libmp3lame) | ترميز MP3 | LGPL v2 أو لاحق |
-| opencore-amr (amrnb وamrwb) | صيغة AMR | Apache 2.0 |
-| Opus (libopus) | صيغة Opus | BSD-3-Clause |
-| libvpx | صيغتا VP8 وVP9 | BSD-3-Clause |
-| dav1d | فك ترميز AV1 | BSD-2-Clause |
-| SVT-AV1 | ترميز AV1 | BSD-3-Clause-Clear مع رخصة براءات AOMedia |
-| libwebp وlibsharpyuv | صيغة WebP | BSD-3-Clause |
-| libvpl | تسريع Intel | MIT |
-| zlib | الضغط | zlib |
-| libiconv | ترميز النصوص | LGPL v2.1 أو لاحق |
-| مكتبات تشغيل GCC (libgcc وlibstdc++) | تشغيل المكتبات المبنية بـ GCC | GPL v3 مع استثناء مكتبة تشغيل GCC |
-| winpthreads | الخيوط | MIT وZPL 2.1 |
-
-وجود x264 وx265 (GPL) داخل التوزيعة يجعل مجموعها خاضعًا لـ GPL، وهذا متوافق
-لأن البرنامج نفسه GPL v3. ومصدر هذه البنية كلها: <https://github.com/PyAV-Org/pyav-ffmpeg>
-ومصادر كل مكتبة في الروابط الرسمية لمشاريعها.
+البرنامج يعمل بدون مكتبة NVDA: يتجاوزها عند غيابها ويعلن النصوص لـ JAWS، أو
+عبر إشعارات UIA التي يقرؤها أي قارئ شاشة مثل Narrator.
 
 ## التوافق مع GPL v3
 
-كل ما سبق متوافق مع GPL v3:
+وجود FFmpeg مبنيًا بخيار gpl ومعه x264 يجعل البرنامج كله خاضعًا لـ GPL، وهذا
+متوافق لأن البرنامج نفسه GPL v3:
 
 - رخص GPL v2 «أو أي إصدار لاحق» وLGPL «أو أي إصدار لاحق» تُؤخذ بإصدارها
   الثالث.
-- Apache 2.0 متوافقة مع GPL v3 (لا مع v2، ولهذا لا يُرخَّص البرنامج تحت v2).
-- رخص BSD وMIT وzlib وPSF وwxWindows متساهلة وتسمح بالدمج.
+- رخص BSD وMIT وzlib وwxWindows متساهلة وتسمح بالدمج.
 
 ## التزامات التوزيع
 
-من يوزّع البرنامج (المثبِّت أو النسخة المحمولة) عليه:
+من يوزّع البرنامج عليه:
 
-1. شحن `LICENSE` وهذا الملف ومجلد `licenses` معه. البناء يضعها بجانب
-   البرنامج تلقائيًا، فتصل للمثبِّت والنسخة المحمولة.
-2. إتاحة **مصدر البرنامج** ومصادر المكوّنات تحت GPL وLGPL لمن يطلبها، أو ذكر
-   روابطها في صفحة التنزيل. روابط المصادر في الجداول أعلاه.
-
-## مكتبة NVDA
-
-`resources/nvdaControllerClient.dll` جزء من مشروع NVDA، مرخّص تحت
-**GNU GPL الإصدار الثاني أو أي إصدار لاحق**، مع استثناءين يوسّعان الرخصة ولا
-يضيّقانها. عبارة **«أو أي إصدار لاحق»** هي التي تتيح دمجها مع برنامج تحت
-GPL v3. بيانها في `resources/NVDA-LICENSE-NOTICE.md`، ويُنسخ إلى `licenses`
-عند البناء.
-
-البرنامج يعمل بدونها: `accessibility/announcer.py` يتجاوزها عند غيابها ويعلن
-النصوص عبر حقل مخفي يقرؤه أي قارئ شاشة (مثل Narrator).
-
-## VLC
-
-ملفات VLC **مستثناة من المستودع** في `.gitignore` (حوالي 137 ميجا). تُنزَّل
-بـ `download_vlc.ps1` من الموقع الرسمي قبل البناء.
+1. شحن `LICENSE` وهذا الملف ومجلد `licenses` معه. المثبّت يضعها في مجلد
+   البرنامج.
+2. إتاحة **مصدر البرنامج** ومصادر المكوّنات تحت GPL وLGPL لمن يطلبها. مصدر
+   البرنامج في هذا المستودع، والمكتبات تُبنى من vcpkg بالإصدارات المذكورة أعلاه،
+   وروابط مصادرها في الجداول.
 
 ## أدوات تُستخدم في البناء فقط (لا تُوزَّع)
 
 | الأداة | الترخيص | ملاحظة |
 |---|---|---|
-| PyInstaller | GPL v2+ مع استثناء خاص | الاستثناء يسمح صراحةً بتوزيع الناتج تحت أي ترخيص |
-| Inno Setup | رخصة Inno Setup | يبني المُثبِّت فقط |
+| Microsoft Visual C++ 2022 | رخصة Visual Studio | مكتبة تشغيل C++ مدمجة ثابتة، وتوزيعها مسموح |
+| CMake وvcpkg | BSD-3-Clause وMIT | تجهيز المكتبات والبناء |
+| Inno Setup | رخصة Inno Setup | يبني المثبّت فقط |
 
 ## الأيقونة والخلفية
 
