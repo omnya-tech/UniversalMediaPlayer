@@ -38,6 +38,12 @@ constexpr double kSecondaryWait = 0.1;
 constexpr double kSecondaryMaxBacklog = 0.3;
 constexpr double kSecondaryKeepBacklog = 0.1;
 constexpr std::size_t kMaxQueuedBlocks = 4000;
+// صمت الجهاز الأساسي بهذا الطول يعني أنه فُصل أو توقف
+constexpr double kDeviceLostSeconds = 5.0;
+// الجهاز الثاني ساكت بهذا الطول: لا يُنتظر، ويُكمل الأول وحده
+constexpr double kSecondaryStallSeconds = 0.5;
+// أقصى ما يُكتب في حقول الطول بـ32 بت، وبعده يصير الملف RF64
+constexpr unsigned long long kMaxRiffSize = 0xFFFFFFFFull;
 
 double now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -128,7 +134,8 @@ struct AudioRecorder::Writer {
 
 namespace {
 
-// WAV بعمق 16 أو 24 أو 32 بت، وطوله يُكتب في الترويسة عند الإغلاق.
+// WAV بعمق 16 أو 24 أو 32 بت، وطوله يُكتب في الترويسة عند الإغلاق. ترويسته
+// تحجز مكان ds64 بقطعة JUNK، فإذا تعدى 4 جيجا صار RF64 بلا نقل البيانات.
 class WavWriter : public AudioRecorder::Writer {
 public:
     WavWriter(const fs::path& path, int rate, int channels, int bitDepth)
@@ -163,6 +170,9 @@ public:
             }
         }
         out_.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        if (!out_) {
+            throw Error("write failed");
+        }
         dataBytes_ += buffer.size();
     }
 
@@ -170,6 +180,7 @@ public:
         if (!out_.is_open()) {
             return;
         }
+        out_.clear();
         out_.seekp(0);
         writeHeader(dataBytes_);
         out_.close();
@@ -179,10 +190,21 @@ private:
     void writeHeader(unsigned long long dataBytes) {
         const auto u32 = [&](uint32_t value) { out_.write(reinterpret_cast<const char*>(&value), 4); };
         const auto u16 = [&](uint16_t value) { out_.write(reinterpret_cast<const char*>(&value), 2); };
+        const auto u64 = [&](uint64_t value) { out_.write(reinterpret_cast<const char*>(&value), 8); };
         const uint16_t blockAlign = static_cast<uint16_t>(channels_ * bitDepth_ / 8);
-        out_.write("RIFF", 4);
-        u32(static_cast<uint32_t>(36 + dataBytes));
-        out_.write("WAVEfmt ", 8);
+        // RIFF(12) + ds64/JUNK(36) + fmt(24) + data(8)
+        const unsigned long long riffSize = 72 + dataBytes;
+        const bool large = riffSize > kMaxRiffSize;
+        out_.write(large ? "RF64" : "RIFF", 4);
+        u32(large ? 0xFFFFFFFFu : static_cast<uint32_t>(riffSize));
+        out_.write("WAVE", 4);
+        out_.write(large ? "ds64" : "JUNK", 4);
+        u32(28);
+        u64(large ? riffSize : 0);
+        u64(large ? dataBytes : 0);
+        u64(large && blockAlign ? dataBytes / blockAlign : 0);
+        u32(0);
+        out_.write("fmt ", 4);
         u32(16);
         u16(1);  // PCM
         u16(static_cast<uint16_t>(channels_));
@@ -191,7 +213,7 @@ private:
         u16(blockAlign);
         u16(static_cast<uint16_t>(bitDepth_));
         out_.write("data", 4);
-        u32(static_cast<uint32_t>(dataBytes));
+        u32(large ? 0xFFFFFFFFu : static_cast<uint32_t>(dataBytes));
     }
 
     std::ofstream out_;
@@ -315,10 +337,13 @@ public:
         convert(nullptr, 0);
         pull(true);
         encode(nullptr);
-        av_write_trailer(output_);
+        const int trailer = av_write_trailer(output_);
         avio_closep(&output_->pb);
         avformat_free_context(output_);
         output_ = nullptr;
+        if (trailer < 0) {
+            throw Error("write failed");
+        }
     }
 
     ~EncoderWriter() override {
@@ -380,8 +405,12 @@ private:
         while (avcodec_receive_packet(context_, packet) >= 0) {
             av_packet_rescale_ts(packet, context_->time_base, stream_->time_base);
             packet->stream_index = stream_->index;
-            av_interleaved_write_frame(output_, packet);
+            const int written = av_interleaved_write_frame(output_, packet);
             av_packet_unref(packet);
+            if (written < 0) {
+                av_packet_free(&packet);
+                throw Error("write failed");
+            }
         }
         av_packet_free(&packet);
     }
@@ -442,6 +471,7 @@ dsp::Block AudioRecorder::formatChannels(const float* data, unsigned long frames
 }
 
 void AudioRecorder::onPrimary(const float* data, unsigned long frames, int channels, bool overflow) {
+    lastPrimaryAt_ = now();
     firstBlock_ = true;
     if (overflow) {
         ++inputOverflows_;
@@ -461,6 +491,7 @@ void AudioRecorder::onPrimary(const float* data, unsigned long frames, int chann
 }
 
 void AudioRecorder::onSecondary(const float* data, unsigned long frames, int channels, bool overflow) {
+    lastSecondaryAt_ = now();
     if (overflow) {
         ++inputOverflows_;
     }
@@ -629,7 +660,8 @@ void AudioRecorder::start(const Options& options) {
     exclusiveRequested_ = options.exclusive;
     usedExclusive_ = false;
     hasDual_ = false;
-    secondaryError_.clear();
+    primaryLostReported_ = false;
+    secondaryLostReported_ = false;
     framesWritten_ = 0;
     clippedSamples_ = 0;
     clipEvents_ = 0;
@@ -648,9 +680,7 @@ void AudioRecorder::start(const Options& options) {
     secondaryQueue_.clear();
     rateConverter_.reset();
     enhancer_.reset();
-    gate_ = dsp::VoiceGate::isActive(options.voiceGate)
-                ? std::make_unique<dsp::VoiceGate>(options.sampleRate, options.voiceGate, options.gatePause)
-                : nullptr;
+    gate_.reset();
     stop_ = false;
     paused_ = false;
 
@@ -696,6 +726,10 @@ void AudioRecorder::start(const Options& options) {
         encoder->reconfigure(sampleRate_, channels_);
     }
     (void)requestedChannels;
+    // تخطّي الصمت بمعدل الملف الفعلي، فطول الوقفة بالثواني كما اختير
+    if (dsp::VoiceGate::isActive(options.voiceGate)) {
+        gate_ = std::make_unique<dsp::VoiceGate>(sampleRate_, options.voiceGate, options.gatePause);
+    }
     // التحسين للمايكروفون وحده: جهير صوت النظام حقيقي لا طنين
     if (dsp::VoiceEnhancer::isActive(options.enhance) && !audio_devices::looksLikeSystemAudio(info->name ? info->name : "")) {
         try {
@@ -728,10 +762,9 @@ void AudioRecorder::start(const Options& options) {
             hasDual_ = true;
         } else {
             // الثانوي اختياري: التسجيل يكمل من الأساسي وحده، والمستخدم يعرف
-            secondaryError_ = describeOpenFailure(error);
             logging::warning("تعذّر فتح الجهاز الثانوي للدمج: " + error);
             if (onError_) {
-                onError_(i18n_.format("rec_err_dual_failed", {{"error", secondaryError_}}));
+                onError_(i18n_.format("rec_err_dual_failed", {{"error", describeOpenFailure(error)}}), false);
             }
         }
     }
@@ -739,6 +772,8 @@ void AudioRecorder::start(const Options& options) {
     recording_ = true;
     noAudio_ = false;
     startTime_ = now();
+    lastPrimaryAt_ = startTime_;
+    lastSecondaryAt_ = startTime_;
     writerThread_ = std::thread([this] { writerLoop(); });
 }
 
@@ -777,7 +812,18 @@ dsp::Block AudioRecorder::takeSecondary(std::size_t count) {
             return dsp::Block{std::vector<float>(count * channels_, 0.0f), channels_};
         }
     }
-    const double deadline = now() + kSecondaryWait;
+    const bool stalled = now() - lastSecondaryAt_ > kSecondaryStallSeconds;
+    if (stalled && !paused_ && !secondaryLostReported_) {
+        // فُصل أو توقف: الأول يكمل وحده بلا انتظار، فلا يتأخر ولا يضيع صوته
+        secondaryLostReported_ = true;
+        logging::warning("الجهاز الثانوي توقف عن إرسال الصوت أثناء التسجيل");
+        if (onError_) {
+            onError_(i18n_.t("rec_err_second_device_lost"), false);
+        }
+    } else if (!stalled) {
+        secondaryLostReported_ = false;
+    }
+    const double deadline = stalled ? 0.0 : now() + kSecondaryWait;
     while (true) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -812,7 +858,7 @@ dsp::Block AudioRecorder::takeSecondary(std::size_t count) {
     secondaryBuffer_.data.erase(secondaryBuffer_.data.begin(),
                                 secondaryBuffer_.data.begin() + static_cast<std::ptrdiff_t>(available * channels_));
     if (available < count) {
-        if (!stop_) {
+        if (!stop_ && !stalled) {
             ++secondaryUnderruns_;
         }
         taken.data.resize(count * channels_, 0.0f);
@@ -856,6 +902,8 @@ void AudioRecorder::writerLoop() {
                     if (stop_) {
                         break;
                     }
+                    lock.unlock();
+                    checkPrimaryAlive();
                     continue;
                 }
                 block = std::move(primaryQueue_.front());
@@ -898,10 +946,23 @@ void AudioRecorder::writerLoop() {
         }
     } catch (const std::exception& error) {
         logging::warning(std::string("خطأ أثناء كتابة التسجيل: ") + error.what());
-        if (onError_) {
-            onError_(error.what());
-        }
         stop_ = true;
+        if (onError_) {
+            onError_(i18n_.t("rec_err_write_failed"), true);
+        }
+    }
+}
+
+void AudioRecorder::checkPrimaryAlive() {
+    // الجهاز بدأ يرسل ثم سكت تمامًا (فُصل، أو أخذه برنامج آخر): يتوقف التسجيل
+    // ويُحفظ ما سُجّل، بدل عدّاد واقف والمستخدم يظن أنه يسجّل
+    if (primaryLostReported_ || !firstBlock_ || paused_ || stop_ || now() - lastPrimaryAt_ < kDeviceLostSeconds) {
+        return;
+    }
+    primaryLostReported_ = true;
+    logging::warning("الجهاز الأساسي توقف عن إرسال الصوت أثناء التسجيل");
+    if (onError_) {
+        onError_(i18n_.t("rec_err_device_lost"), true);
     }
 }
 

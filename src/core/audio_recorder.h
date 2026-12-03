@@ -41,7 +41,8 @@ struct Options {
 class AudioRecorder {
 public:
     using Level = std::function<void(double rms, double peak)>;
-    using ErrorHandler = std::function<void(const std::string&)>;
+    // fatal: التسجيل لا يكمل (يُحفظ ما سُجّل)، وغيره تنبيه والتسجيل مستمر.
+    using ErrorHandler = std::function<void(const std::string& message, bool fatal)>;
 
     AudioRecorder(const I18n& i18n, Level onLevel, ErrorHandler onError);
     ~AudioRecorder();
@@ -61,8 +62,6 @@ public:
     double skippedSilenceSeconds() const;
     bool exclusiveRequested() const { return exclusiveRequested_; }
     bool usedExclusive() const { return usedExclusive_; }
-    // المسار الثانوي تعذّر فتحه (التسجيل يكمل من الأساسي وحده)، أو "".
-    const std::string& secondaryError() const { return secondaryError_; }
     // عينات آخر تسجيل (لفحص المايكروفون فقط، حين keepSamples).
     void keepSamples(bool keep) { keepSamples_ = keep; }
     const std::vector<float>& keptSamples() const { return kept_; }
@@ -83,6 +82,7 @@ private:
     dsp::Block takeSecondary(std::size_t count);
     dsp::Block mix(const dsp::Block& first, const dsp::Block& second);
     void write(const dsp::Block& block);
+    void checkPrimaryAlive();
 
     const I18n& i18n_;
     Level onLevel_;
@@ -116,8 +116,12 @@ private:
     bool exclusiveRequested_ = false;
     bool usedExclusive_ = false;
     bool noAudio_ = false;
-    std::string secondaryError_;
     std::atomic<long long> framesWritten_{0};
+    // آخر وصول للصوت من كل جهاز، لكشف فصله أثناء التسجيل
+    std::atomic<double> lastPrimaryAt_{0};
+    std::atomic<double> lastSecondaryAt_{0};
+    bool primaryLostReported_ = false;
+    bool secondaryLostReported_ = false;
     double startTime_ = 0;
 
     // المحاذاة بين الجهازين

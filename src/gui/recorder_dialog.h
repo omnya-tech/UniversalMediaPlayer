@@ -83,6 +83,9 @@ private:
     void startRecording();
     void pauseResume();
     void performStop();
+    // ينقل الملف المؤقت إلى اسمه النهائي، ويرجع "" إن تعذّر.
+    std::filesystem::path moveRecordingIntoPlace();
+    void saveMarks(const std::filesystem::path& file);
     void setRecordingControls(bool recording);
     void addMark();
     void announceLevel();

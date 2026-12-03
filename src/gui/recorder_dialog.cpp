@@ -167,15 +167,17 @@ RecorderFrame::RecorderFrame(const ump::I18n& i18n, ump::Settings& settings, Ann
                 });
             }
         },
-        [this, alive](const std::string& message) {
+        [this, alive](const std::string& message, bool fatal) {
             if (wxTheApp) {
-                wxTheApp->CallAfter([this, alive, message] {
+                wxTheApp->CallAfter([this, alive, message, fatal] {
                     if (!*alive) {
                         return;
                     }
-                    if (recorder_->recording() && !recorder_->secondaryError().empty() &&
-                        message.find(recorder_->secondaryError()) != std::string::npos) {
+                    if (!fatal) {
                         say(message);  // الجهاز الثاني وحده: التسجيل مستمر
+                        return;
+                    }
+                    if (!recorder_->recording()) {
                         return;
                     }
                     wxMessageBox(wxU8(i18n_.format("recorder_error_runtime", {{"error", message}})),
@@ -1020,18 +1022,11 @@ void RecorderFrame::performStop() {
         fs::remove(tempPath_, error);
         wxMessageBox(wxU8(i18n_.t("recorder_error_no_audio_captured")), title, wxICON_WARNING, this);
     } else {
-        fs::path target = outputPath_;
-        target.replace_extension(ump::paths::pathFromUtf8(extension));
-        // المحاولة أكثر من مرة: برنامج الحماية قد يمسك الملف لحظة بعد إغلاقه
-        for (int attempt = 0; attempt < 10; ++attempt) {
-            if (MoveFileExW(tempPath_.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                finalPath = target;
-                break;
-            }
-            Sleep(static_cast<DWORD>(std::min(2000, 300 * (attempt + 1))));
-        }
+        finalPath = moveRecordingIntoPlace();
         if (finalPath.empty()) {
-            wxMessageBox(wxU8(i18n_.format("recorder_error_save_failed", {{"error", std::to_string(GetLastError())}})),
+            wxMessageBox(wxU8(i18n_.format("recorder_error_save_failed",
+                                           {{"error", std::to_string(GetLastError())},
+                                            {"path", ump::paths::pathToUtf8(tempPath_)}})),
                          title, wxICON_ERROR, this);
             chime(settings_, true);
         }
@@ -1056,11 +1051,7 @@ void RecorderFrame::performStop() {
         message += " " + i18n_.format("recorder_announce_gate_skipped", {{"duration", formatElapsed(skipped)}});
     }
     if (!marks_.empty()) {
-        // علامات أثناء التسجيل تصير علامات الملف
-        for (const double seconds : marks_) {
-            settings_.addBookmark(ump::paths::pathToUtf8(finalPath), seconds);
-        }
-        settings_.save();
+        saveMarks(finalPath);
         message += " " + i18n_.format("recorder_announce_marks",
                                       {{"marks", i18n_.countPhrase("count_bookmarks", static_cast<long long>(marks_.size()))}});
     }
@@ -1081,6 +1072,33 @@ void RecorderFrame::performStop() {
     const wxString path = wxU8(ump::paths::pathToUtf8(outputPath_));
     outputLabel_->SetLabel(path);
     outputLabel_->SetToolTip(path);
+}
+
+fs::path RecorderFrame::moveRecordingIntoPlace() {
+    fs::path target = outputPath_;
+    target.replace_extension(ump::paths::pathFromUtf8(toU8(formatChoice_->GetStringSelection())));
+    // المحاولة أكثر من مرة: برنامج الحماية قد يمسك الملف لحظة بعد إغلاقه،
+    // وبمهلة قصيرة فلا تتجمد النافذة
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (attempt > 0) {
+            Sleep(250);
+        }
+        if (MoveFileExW(tempPath_.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            return target;
+        }
+    }
+    return {};
+}
+
+void RecorderFrame::saveMarks(const fs::path& file) {
+    // علامات أثناء التسجيل تصير علامات الملف
+    if (marks_.empty()) {
+        return;
+    }
+    for (const double seconds : marks_) {
+        settings_.addBookmark(ump::paths::pathToUtf8(file), seconds);
+    }
+    settings_.save();
 }
 
 void RecorderFrame::showRecordingScreen(bool recording) {
@@ -1371,10 +1389,17 @@ void RecorderFrame::onClose(wxCloseEvent& event) {
     if (recorder_->recording()) {
         recorder_->stop();
         if (!micChecking_ && !recorder_->lastHadNoAudio()) {
-            // الإغلاق أثناء التسجيل يحفظه كما هو
-            fs::path target = outputPath_;
-            target.replace_extension(ump::paths::pathFromUtf8(toU8(formatChoice_->GetStringSelection())));
-            MoveFileExW(tempPath_.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+            // الإغلاق أثناء التسجيل يحفظه كما هو، بعلاماته
+            const fs::path saved = moveRecordingIntoPlace();
+            if (!saved.empty()) {
+                saveMarks(saved);
+            } else {
+                wxMessageBox(wxU8(i18n_.format("recorder_error_save_failed",
+                                               {{"error", std::to_string(GetLastError())},
+                                                {"path", ump::paths::pathToUtf8(tempPath_)}})),
+                             wxU8(i18n_.t("recorder_dialog_title")), wxICON_ERROR, this);
+            }
+            marks_.clear();
         } else {
             std::error_code error;
             fs::remove(micChecking_ ? micCheckPath_ : tempPath_, error);
