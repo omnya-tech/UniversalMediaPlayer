@@ -1,15 +1,15 @@
 #include "app/ipc.h"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <sddl.h>
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "app/logging.h"
 #include "app/paths.h"
@@ -17,30 +17,46 @@
 namespace ump::ipc {
 namespace {
 
+// القفل في مساحة جلسة الدخول (Local): لكل مستخدم داخل على الجهاز نسخته
 constexpr const wchar_t* kMutexName = L"UniversalMediaPlayerMutex_48215";
-constexpr unsigned short kPort = 48215;
 constexpr int kConnectAttempts = 50;      // 10 ثوانٍ: إقلاع بارد على جهاز بطيء
 constexpr int kConnectDelayMs = 200;
 constexpr int kReadTimeoutSeconds = 5;
+constexpr DWORD kPipeBufferBytes = 64 * 1024;
 
 std::string g_token;
 std::mutex g_tokenMutex;
-bool g_winsockStarted = false;
-std::mutex g_winsockMutex;
 
-bool startWinsock(std::string* error) {
-    std::lock_guard<std::mutex> lock(g_winsockMutex);
-    if (g_winsockStarted) {
-        return true;
+// معرّف المستخدم الحالي نصًا (S-1-5-21-...)، أو "" لو تعذّر
+std::wstring currentUserSid() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return {};
     }
-    WSADATA data{};
-    const int result = WSAStartup(MAKEWORD(2, 2), &data);
-    if (result != 0) {
-        if (error) *error = "WSAStartup failed: " + std::to_string(result);
-        return false;
+    std::wstring result;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> buffer(size);
+    if (size > 0 && GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+        LPWSTR text = nullptr;
+        if (ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &text)) {
+            result = text;
+            LocalFree(text);
+        }
     }
-    g_winsockStarted = true;
-    return true;
+    CloseHandle(token);
+    return result;
+}
+
+// القنوات المسماة مشتركة بين كل من على الجهاز، بخلاف القفل: الجلسة والمستخدم
+// في الاسم يجعلان لكل منهم قناته، فلا يصل أمر إلى نسخة غير نسخته.
+const std::wstring& pipeName() {
+    static const std::wstring name = [] {
+        DWORD session = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &session);
+        return L"\\\\.\\pipe\\UniversalMediaPlayer-" + std::to_wstring(session) + L"-" + currentUserSid();
+    }();
+    return name;
 }
 
 std::string readTokenFile() {
@@ -110,27 +126,23 @@ std::string buildPayload(const Message& message) {
 bool sendPayload(const std::string& payload, std::string* error) {
     const std::string text = payload + '\n';
     for (int attempt = 0; attempt < kConnectAttempts; ++attempt) {
-        SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (client == INVALID_SOCKET) {
-            if (error) *error = "socket failed";
-            return false;
-        }
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_port = htons(kPort);
-        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-        const int connected = connect(client, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-        if (connected == 0) {
-            const bool sent = send(client, text.data(), static_cast<int>(text.size()), 0) ==
-                              static_cast<int>(text.size());
-            shutdown(client, SD_SEND);
-            closesocket(client);
+        // SECURITY_IDENTIFICATION: من يفتح القناة بدلنا لا يتقمص هويتنا
+        HANDLE pipe = CreateFileW(pipeName().c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                  SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            const bool sent = WriteFile(pipe, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+                              written == text.size();
+            CloseHandle(pipe);
             if (sent) {
                 return true;
             }
-        } else {
-            closesocket(client);
+        } else if (GetLastError() == ERROR_PIPE_BUSY) {
+            // النسخة الأخرى تقرأ أمرًا آخر الآن
+            WaitNamedPipeW(pipeName().c_str(), kConnectDelayMs);
+            continue;
         }
+        // لم تنشئ القناة بعد (ما زالت تقلع)، أو بين أمرين
         std::this_thread::sleep_for(std::chrono::milliseconds(kConnectDelayMs));
     }
     if (error) *error = "لم تستجب النسخة الأخرى خلال المهلة";
@@ -198,9 +210,6 @@ Role claimInstance(const Message& message, void** mutexHandle, std::string* erro
             if (error) *error = "النسخة الأخرى تعمل لكن رمز الاتصال غير متاح";
             return Role::Failed;
         }
-        if (!startWinsock(error)) {
-            return Role::Failed;
-        }
         if (sendPayload(buildPayload(message), error)) {
             return Role::Secondary;
         }
@@ -230,71 +239,132 @@ void releasePrimaryInstance(void* mutexHandle) {
 
 const std::string& token() { return g_token; }
 
+namespace {
+
+// نسخة جديدة من القناة: للمستخدم نفسه والنظام وحدهما، ولا اتصال من جهاز آخر.
+// مستوى سلامتها متوسط (ML;;NW;;;ME): لو فُتح البرنامج بصلاحية المسؤول (المثبّت
+// يفتحه بعد التثبيت)، تبقى النسخ العادية قادرة على الكتابة فيها.
+// first: الأولى فقط، فتفشل لو سبقنا برنامج آخر إلى الاسم بدل أن نشاركه فيه.
+HANDLE createPipe(bool first) {
+    const std::wstring sid = currentUserSid();
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (sid.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                           (L"D:P(A;;GA;;;" + sid + L")(A;;GA;;;SY)S:(ML;;NW;;;ME)").c_str(), SDDL_REVISION_1, &descriptor,
+                           nullptr)) {
+        return INVALID_HANDLE_VALUE;
+    }
+    SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+    HANDLE pipe = CreateNamedPipeW(pipeName().c_str(),
+                                   PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                                   PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                   PIPE_UNLIMITED_INSTANCES, 0, kPipeBufferBytes, 0, &security);
+    LocalFree(descriptor);
+    return pipe;
+}
+
+// ينتظر عملية القناة أو طلب الإيقاف. true لو تمت العملية (ونتيجتها في transferred).
+// المهلة تلغي العملية؛ timeoutMs = INFINITE للانتظار بلا حد.
+bool awaitIo(HANDLE pipe, OVERLAPPED& overlapped, HANDLE stopEvent, DWORD timeoutMs, DWORD& transferred) {
+    const HANDLE waits[] = {overlapped.hEvent, stopEvent};
+    const DWORD result = WaitForMultipleObjects(2, waits, FALSE, timeoutMs);
+    if (result != WAIT_OBJECT_0) {
+        CancelIoEx(pipe, &overlapped);
+        GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
+        return false;
+    }
+    return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != 0;
+}
+
+}  // namespace
+
 bool Server::start(Handler handler, std::string* error) {
     if (running_) {
         return true;
     }
-    if (!startWinsock(error)) {
+    HANDLE pipe = createPipe(true);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        if (error) *error = "تعذّر إنشاء قناة الاتصال المحلي، رمز " + std::to_string(code);
+        return false;
+    }
+    HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!stopEvent) {
+        CloseHandle(pipe);
+        if (error) *error = "تعذّر إنشاء حدث الإيقاف";
         return false;
     }
     handler_ = std::move(handler);
-
-    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listener == INVALID_SOCKET) {
-        if (error) *error = "تعذّر إنشاء مقبس الاتصال";
-        return false;
-    }
-    BOOL reuse = TRUE;
-    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
-               sizeof(reuse));
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(kPort);
-    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-    if (bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-        closesocket(listener);
-        if (error) *error = "تعذّر حجز منفذ الاتصال المحلي";
-        return false;
-    }
-    if (listen(listener, 16) != 0) {
-        closesocket(listener);
-        if (error) *error = "تعذّر الاستماع على منفذ الاتصال";
-        return false;
-    }
-
-    socket_ = reinterpret_cast<void*>(listener);
+    pipe_ = pipe;
+    stopEvent_ = stopEvent;
     running_ = true;
     thread_ = new std::thread([this] { run(); });
     return true;
 }
 
 void Server::run() {
-    SOCKET listener = reinterpret_cast<SOCKET>(socket_);
+    const HANDLE stopEvent = static_cast<HANDLE>(stopEvent_);
+    HANDLE pipe = static_cast<HANDLE>(pipe_);
+    pipe_ = nullptr;
+    OVERLAPPED overlapped{};
+    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!overlapped.hEvent) {
+        logging::error("IPC: تعذّر إنشاء حدث القراءة");
+        CloseHandle(pipe);
+        return;
+    }
     while (running_) {
-        SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            if (!running_) {
-                break;
+        if (pipe == INVALID_HANDLE_VALUE) {
+            pipe = createPipe(false);
+            if (pipe == INVALID_HANDLE_VALUE) {
+                logging::error("IPC: تعذّر إنشاء قناة جديدة، رمز " + std::to_string(GetLastError()));
+                // لا دوران سريع: محاولة كل ثانية حتى الإيقاف
+                if (WaitForSingleObject(stopEvent, 1000) == WAIT_OBJECT_0) {
+                    break;
+                }
+                continue;
             }
-            continue;
         }
-        DWORD timeout = kReadTimeoutSeconds * 1000;
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
-                   sizeof(timeout));
+        // انتظار نسخة ترسل أمرًا
+        DWORD transferred = 0;
+        ResetEvent(overlapped.hEvent);
+        bool connected = ConnectNamedPipe(pipe, &overlapped) != 0;
+        if (!connected) {
+            const DWORD code = GetLastError();
+            // ERROR_NO_DATA: أرسل وأغلق قبل أن ننتظره، وما أرسله ما زال في القناة
+            if (code == ERROR_PIPE_CONNECTED || code == ERROR_NO_DATA) {
+                connected = true;
+            } else if (code == ERROR_IO_PENDING) {
+                connected = awaitIo(pipe, overlapped, stopEvent, INFINITE, transferred);
+            }
+        }
         std::string data;
-        char buffer[65536];
-        for (;;) {
-            const int received = recv(client, buffer, sizeof(buffer), 0);
-            if (received <= 0) {
-                break;
-            }
-            data.append(buffer, static_cast<std::size_t>(received));
-            if (data.size() > 32 * 1024 * 1024) {
-                break;
+        if (connected && running_) {
+            char buffer[65536];
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kReadTimeoutSeconds);
+            while (running_ && data.size() <= 32 * 1024 * 1024) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()).count();
+                if (left <= 0) {
+                    break;
+                }
+                ResetEvent(overlapped.hEvent);
+                transferred = 0;
+                bool done = ReadFile(pipe, buffer, sizeof(buffer), nullptr, &overlapped) != 0;
+                if (done || GetLastError() == ERROR_IO_PENDING) {
+                    done = awaitIo(pipe, overlapped, stopEvent, static_cast<DWORD>(left), transferred);
+                }
+                // انتهى بإغلاق المرسل طرفه (ERROR_BROKEN_PIPE) أو بمهلة أو خطأ
+                if (!done || transferred == 0) {
+                    break;
+                }
+                data.append(buffer, transferred);
             }
         }
-        closesocket(client);
-        if (data.empty() || !handler_) {
+        // القناة نفسها لا تستقبل غيره: تُغلق وتُنشأ أخرى للأمر التالي
+        DisconnectNamedPipe(pipe);
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+        if (data.empty() || !handler_ || !running_) {
             continue;
         }
         Message message = parsePayload(data, token());
@@ -308,6 +378,10 @@ void Server::run() {
             logging::error(std::string("IPC handler: ") + exception.what());
         }
     }
+    if (pipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(pipe);
+    }
+    CloseHandle(overlapped.hEvent);
 }
 
 void Server::stop() {
@@ -315,9 +389,8 @@ void Server::stop() {
         return;
     }
     running_ = false;
-    if (socket_) {
-        closesocket(reinterpret_cast<SOCKET>(socket_));
-        socket_ = nullptr;
+    if (stopEvent_) {
+        SetEvent(static_cast<HANDLE>(stopEvent_));
     }
     if (thread_) {
         auto* thread = static_cast<std::thread*>(thread_);
@@ -326,6 +399,10 @@ void Server::stop() {
         }
         delete thread;
         thread_ = nullptr;
+    }
+    if (stopEvent_) {
+        CloseHandle(static_cast<HANDLE>(stopEvent_));
+        stopEvent_ = nullptr;
     }
 }
 

@@ -40,7 +40,8 @@ private:
     void run();
 
     Handler handler_;
-    void* socket_ = nullptr;
+    void* pipe_ = nullptr;       // أول نسخة من القناة، تُنشأ في start فيُعرف فشلها فورًا
+    void* stopEvent_ = nullptr;  // stop تُطلقه فيخرج run من أي انتظار
     void* thread_ = nullptr;
     std::atomic<bool> running_{false};
 };
