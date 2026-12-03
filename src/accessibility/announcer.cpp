@@ -16,6 +16,7 @@ namespace {
 // ولا على وجود الدالة في ويندوز أقدم من 10 (1709): تُحمّل ديناميكيًا.
 constexpr int kNotificationKindActionCompleted = 2;
 constexpr int kNotificationProcessingImportantAll = 0;
+constexpr int kNotificationProcessingImportantMostRecent = 1;
 using UiaHostProviderFromHwndFn = HRESULT(WINAPI*)(HWND, IUnknown**);
 using UiaRaiseNotificationEventFn = HRESULT(WINAPI*)(IUnknown*, int, int, BSTR, BSTR);
 
@@ -96,7 +97,7 @@ bool Announcer::nvdaRunning() const {
     return !testRunning_ || testRunning_() == 0;
 }
 
-bool Announcer::speakJaws(const std::wstring& text) {
+bool Announcer::speakJaws(const std::wstring& text, bool interrupt) {
     if (!jawsRunning()) {
         if (jaws_) {
             static_cast<IDispatch*>(jaws_)->Release();
@@ -131,8 +132,9 @@ bool Announcer::speakJaws(const std::wstring& text) {
     VariantInit(&args[0]);
     VariantInit(&args[1]);
     // flush=false: الإعلانات المتتالية (الملف ثم موضعه) تُقال كلها بالترتيب.
+    // flush=true لنتيجة مفتاح: لا تنتظر خلف كلام قديم.
     args[0].vt = VT_BOOL;
-    args[0].boolVal = VARIANT_FALSE;
+    args[0].boolVal = interrupt ? VARIANT_TRUE : VARIANT_FALSE;
     args[1].vt = VT_BSTR;
     args[1].bstrVal = SysAllocStringLen(text.data(), static_cast<UINT>(text.size()));
     DISPPARAMS params{args, nullptr, 2, 0};
@@ -151,7 +153,7 @@ bool Announcer::speakJaws(const std::wstring& text) {
     return true;
 }
 
-bool Announcer::raiseUiaNotification(const std::wstring& text) {
+bool Announcer::raiseUiaNotification(const std::wstring& text, bool interrupt) {
     if (!hwnd_ || !hostProviderFn_ || !notificationFn_) {
         return false;
     }
@@ -164,30 +166,39 @@ bool Announcer::raiseUiaNotification(const std::wstring& text) {
     BSTR activity = SysAllocString(L"Omnya.Announcement");
     const auto raise = reinterpret_cast<UiaRaiseNotificationEventFn>(notificationFn_);
     const HRESULT hr = raise(provider, kNotificationKindActionCompleted,
-                             kNotificationProcessingImportantAll, display, activity);
+                             interrupt ? kNotificationProcessingImportantMostRecent
+                                       : kNotificationProcessingImportantAll,
+                             display, activity);
     SysFreeString(display);
     SysFreeString(activity);
     provider->Release();
     return SUCCEEDED(hr);
 }
 
-void Announcer::announce(const std::wstring& text) {
+void Announcer::announce(const std::wstring& text, bool interrupt) {
     if (text.empty()) {
         return;
     }
     if (!tried_) {
         initialize();
     }
-    if (nvdaRunning() && speak_(text.c_str()) == 0) {
+    if (nvdaRunning()) {
+        if (interrupt) {
+            cancel_();
+        }
+        if (speak_(text.c_str()) == 0) {
+            return;
+        }
+    }
+    if (speakJaws(text, interrupt)) {
         return;
     }
-    if (speakJaws(text)) {
-        return;
-    }
-    raiseUiaNotification(text);
+    raiseUiaNotification(text, interrupt);
 }
 
-void Announcer::announce(const std::string& utf8Text) { announce(paths::toWide(utf8Text)); }
+void Announcer::announce(const std::string& utf8Text, bool interrupt) {
+    announce(paths::toWide(utf8Text), interrupt);
+}
 
 bool Announcer::braille(const std::wstring& text) {
     initialize();

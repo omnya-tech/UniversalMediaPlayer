@@ -530,6 +530,9 @@ private:
     // آخر قفزة: الوقت يُعرض هدفًا ثانية حتى يلحق المحرك (_last_seek_time).
     double lastSeekTarget_ = 0.0;
     long long lastSeekMillis_ = 0;
+    // آخر مفتاح ضغطه المستخدم: أول إعلان بعده بقليل يقطع كلام القارئ القديم
+    long long keyPressMillis_ = 0;
+    void markKeyPress();
     bool seekPending_ = false;
     std::function<void()> pendingSeek_;
     std::string jumpBackPath_;

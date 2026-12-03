@@ -1315,6 +1315,11 @@ void MainWindow::onCharHook(wxKeyEvent& event) {
     const bool alt = event.AltDown();
     const bool shift = event.ShiftDown();
     const bool plain = !ctrl && !alt && !shift;
+    // المفاتيح المساعدة وحدها ليست أمرًا
+    if (key != WXK_SHIFT && key != WXK_CONTROL && key != WXK_ALT && key != WXK_WINDOWS_LEFT &&
+        key != WXK_WINDOWS_RIGHT) {
+        markKeyPress();
+    }
 
     // Tab مقفول: التنقل بين الأزرار ممنوع، كما في النسخة البايثون.
     if (key == WXK_TAB) {
@@ -2741,12 +2746,13 @@ void MainWindow::applySleepTimerAction() {
 
 void MainWindow::shutdownComputer() {
     // مثل النسخة البايثون: إيقاف بعد 30 ثانية (يُلغى بـ shutdown /a).
-    wchar_t command[] = L"shutdown.exe /s /t 30";
+    const std::wstring tool = ump::paths::systemTool(L"shutdown.exe").wstring();
+    std::wstring command = L"\"" + tool + L"\" /s /t 30";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                        nullptr, &startup, &process)) {
+    if (tool.empty() || !CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                                        nullptr, nullptr, &startup, &process)) {
         announce(i18n_.format("announce_shutdown_failed",
                               {{"error", std::to_string(GetLastError())}}));
         return;
@@ -3845,6 +3851,7 @@ void MainWindow::stopHoldSeek() {
 void MainWindow::onKeyUp(wxKeyEvent& event) {
     const int key = event.GetKeyCode();
     if ((key == WXK_RIGHT || key == WXK_LEFT) && holdingKey_ == key) {
+        markKeyPress();  // الموضع الجديد يُعلن عند الإفلات
         stopHoldSeek();
     }
     event.Skip();
@@ -3874,6 +3881,7 @@ void MainWindow::unregisterGlobalMediaKeys() {
 }
 
 void MainWindow::onGlobalHotKey(wxKeyEvent& event) {
+    markKeyPress();
     switch (event.GetId() - 0xB000) {
         case 0:
             togglePlayPause();
@@ -4265,8 +4273,15 @@ void MainWindow::announce(const std::string& text, const std::string& settingKey
     if (!force && !settings_.isAnnouncementEnabled(settingKey)) {
         return;
     }
-    announcer_.announce(text);
+    // نتيجة مفتاح ضغطه المستخدم للتو تقطع ما يقوله القارئ، فلا تنتظر خلف
+    // نتائج ضغطات سابقة. مرة واحدة: ما يليها في نفس الأمر (الملف ثم موضعه)
+    // يُقال بعدها بالترتيب.
+    const bool interrupt = keyPressMillis_ > 0 && nowMillis() - keyPressMillis_ < 1000;
+    keyPressMillis_ = 0;
+    announcer_.announce(text, interrupt);
 }
+
+void MainWindow::markKeyPress() { keyPressMillis_ = nowMillis(); }
 
 void MainWindow::showMessage(const std::string& text) {
     // الخانة الثانية: آخر ما أعلنه البرنامج، فيراه المبصر، ثم تُمسح بعد

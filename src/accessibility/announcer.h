@@ -21,9 +21,10 @@ public:
     // النافذة التي تُرفع منها إشعارات UIA (HWND).
     void setWindow(void* hwnd) { hwnd_ = hwnd; }
 
-    // يُنطق النص فورًا عبر أول قارئ يعمل.
-    void announce(const std::wstring& text);
-    void announce(const std::string& utf8Text);
+    // يُنطق النص فورًا عبر أول قارئ يعمل. interrupt: يقطع ما يقوله القارئ الآن
+    // (نتيجة مفتاح ضغطه المستخدم للتو)، وإلا انتظر النص دوره.
+    void announce(const std::wstring& text, bool interrupt = false);
+    void announce(const std::string& utf8Text, bool interrupt = false);
 
     bool nvdaAvailable() const { return speak_ != nullptr; }
 
@@ -43,8 +44,8 @@ private:
 
     void unload();
     bool nvdaRunning() const;
-    bool speakJaws(const std::wstring& text);
-    bool raiseUiaNotification(const std::wstring& text);
+    bool speakJaws(const std::wstring& text, bool interrupt);
+    bool raiseUiaNotification(const std::wstring& text, bool interrupt);
 
     void* module_ = nullptr;
     SpeakTextFn speak_ = nullptr;
