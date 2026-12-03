@@ -11,6 +11,8 @@ extern "C" {
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <map>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -253,6 +255,185 @@ void writeVideo(const fs::path& path) {
     avcodec_free_context(&v);
     avcodec_free_context(&a);
     avformat_free_context(out);
+}
+
+// فيديو متغيّر الإيقاع وصوته يبدأ متأخرًا: 5 إطارات/ث في أول 5 ثوانٍ ثم 25،
+// ولمعان كل إطار 16 + رقمه؛ والنغمة تبدأ عند الثانية 1.
+void writeVfrVideo(const fs::path& path) {
+    AVFormatContext* out = nullptr;
+    avformat_alloc_output_context2(&out, nullptr, "matroska", path.string().c_str());
+    const AVCodec* vcodec = avcodec_find_encoder_by_name("libx264");
+    AVCodecContext* v = avcodec_alloc_context3(vcodec);
+    v->width = 320;
+    v->height = 240;
+    v->pix_fmt = AV_PIX_FMT_YUV420P;
+    v->time_base = {1, 1000};
+    v->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    av_opt_set(v->priv_data, "preset", "ultrafast", 0);
+    avcodec_open2(v, vcodec, nullptr);
+    AVStream* vs = avformat_new_stream(out, nullptr);
+    avcodec_parameters_from_context(vs->codecpar, v);
+    vs->time_base = v->time_base;
+    const AVCodec* acodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    AVCodecContext* a = avcodec_alloc_context3(acodec);
+    a->sample_rate = 44100;
+    av_channel_layout_default(&a->ch_layout, 2);
+    a->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    a->time_base = {1, 44100};
+    a->bit_rate = 128000;
+    a->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    avcodec_open2(a, acodec, nullptr);
+    AVStream* as = avformat_new_stream(out, nullptr);
+    avcodec_parameters_from_context(as->codecpar, a);
+    as->time_base = a->time_base;
+    avio_open(&out->pb, path.string().c_str(), AVIO_FLAG_WRITE);
+    avformat_write_header(out, nullptr);
+    AVPacket* packet = av_packet_alloc();
+    const auto drain = [&](AVCodecContext* c, AVStream* s) {
+        while (avcodec_receive_packet(c, packet) >= 0) {
+            av_packet_rescale_ts(packet, c->time_base, s->time_base);
+            packet->stream_index = s->index;
+            av_interleaved_write_frame(out, packet);
+        }
+    };
+    AVFrame* frame = av_frame_alloc();
+    frame->format = v->pix_fmt;
+    frame->width = v->width;
+    frame->height = v->height;
+    av_frame_get_buffer(frame, 0);
+    AVFrame* audio = av_frame_alloc();
+    audio->format = a->sample_fmt;
+    audio->nb_samples = a->frame_size;
+    audio->sample_rate = a->sample_rate;
+    av_channel_layout_copy(&audio->ch_layout, &a->ch_layout);
+    av_frame_get_buffer(audio, 0);
+    long long samples = 44100;  // من الثانية 1
+    for (int i = 0; i < 150; ++i) {
+        const long long ms = i < 25 ? i * 200LL : 5000 + (i - 25) * 40LL;
+        av_frame_make_writable(frame);
+        for (int y = 0; y < 240; ++y) {
+            memset(frame->data[0] + y * frame->linesize[0], 16 + i, 320);
+        }
+        for (int y = 0; y < 120; ++y) {
+            memset(frame->data[1] + y * frame->linesize[1], 128, 160);
+            memset(frame->data[2] + y * frame->linesize[2], 128, 160);
+        }
+        frame->pts = ms;
+        avcodec_send_frame(v, frame);
+        drain(v, vs);
+        while (samples < (ms + 40) * 44100LL / 1000 && samples < 10 * 44100LL) {
+            av_frame_make_writable(audio);
+            for (int c = 0; c < 2; ++c) {
+                auto* data = reinterpret_cast<float*>(audio->data[c]);
+                for (int s = 0; s < audio->nb_samples; ++s) {
+                    data[s] = static_cast<float>(std::sin(2 * 3.14159265 * 330 * (samples + s) / 44100.0) * 0.3);
+                }
+            }
+            audio->pts = samples;
+            samples += audio->nb_samples;
+            avcodec_send_frame(a, audio);
+            drain(a, as);
+        }
+    }
+    avcodec_send_frame(v, nullptr);
+    drain(v, vs);
+    avcodec_send_frame(a, nullptr);
+    drain(a, as);
+    av_write_trailer(out);
+    avio_closep(&out->pb);
+    av_frame_free(&frame);
+    av_frame_free(&audio);
+    av_packet_free(&packet);
+    avcodec_free_context(&v);
+    avcodec_free_context(&a);
+    avformat_free_context(out);
+}
+
+// ما في الناتج: لمعان وسط الإطار عند ثوانٍ معيّنة (من بداية الفيديو)، وأول
+// لحظة يعلو فيها الصوت، ومدة الفيديو، وأبعاده ونسبة بكسله.
+struct SyncReport {
+    std::map<double, int> lumaAt;
+    double audioOnset = -1;
+    double videoEnd = 0;
+    int width = 0;
+    int height = 0;
+    AVRational sar{0, 1};
+};
+
+SyncReport inspectSync(const fs::path& path, const std::vector<double>& moments) {
+    SyncReport report;
+    AVFormatContext* f = nullptr;
+    if (avformat_open_input(&f, path.string().c_str(), nullptr, nullptr) < 0) {
+        return report;
+    }
+    avformat_find_stream_info(f, nullptr);
+    const int vi = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    const int ai = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    AVCodecContext* contexts[2] = {nullptr, nullptr};
+    for (int k = 0; k < 2; ++k) {
+        const int index = k == 0 ? vi : ai;
+        if (index < 0) {
+            continue;
+        }
+        const AVCodec* decoder = avcodec_find_decoder(f->streams[index]->codecpar->codec_id);
+        contexts[k] = avcodec_alloc_context3(decoder);
+        avcodec_parameters_to_context(contexts[k], f->streams[index]->codecpar);
+        avcodec_open2(contexts[k], decoder, nullptr);
+    }
+    if (vi >= 0) {
+        report.width = f->streams[vi]->codecpar->width;
+        report.height = f->streams[vi]->codecpar->height;
+        report.sar = av_guess_sample_aspect_ratio(f, f->streams[vi], nullptr);
+    }
+    const double videoStart =
+        vi >= 0 && f->streams[vi]->start_time != AV_NOPTS_VALUE ? f->streams[vi]->start_time * av_q2d(f->streams[vi]->time_base) : 0;
+    std::map<double, double> best;  // اللحظة -> أقرب فرق
+    AVPacket* packet = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    const auto take = [&](int k) {
+        while (avcodec_receive_frame(contexts[k], frame) >= 0) {
+            const int index = k == 0 ? vi : ai;
+            const long long stamp = frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+            const double t = stamp * av_q2d(f->streams[index]->time_base) - videoStart;
+            if (k == 0) {
+                report.videoEnd = std::max(report.videoEnd, t);
+                for (const double moment : moments) {
+                    // الإطار المعروض عند اللحظة: آخر إطار بدأ قبلها
+                    if (t <= moment + 0.001 && (!best.count(moment) || moment - t < best[moment])) {
+                        best[moment] = moment - t;
+                        report.lumaAt[moment] = frame->data[0][(frame->height / 2) * frame->linesize[0] + frame->width / 2];
+                    }
+                }
+            } else if (report.audioOnset < 0 && frame->format == AV_SAMPLE_FMT_FLTP) {
+                const auto* data = reinterpret_cast<const float*>(frame->data[0]);
+                for (int s = 0; s < frame->nb_samples; ++s) {
+                    if (std::fabs(data[s]) > 0.1f) {
+                        report.audioOnset = t + static_cast<double>(s) / frame->sample_rate;
+                        break;
+                    }
+                }
+            }
+            av_frame_unref(frame);
+        }
+    };
+    while (av_read_frame(f, packet) >= 0) {
+        const int k = packet->stream_index == vi ? 0 : (packet->stream_index == ai ? 1 : -1);
+        if (k >= 0 && contexts[k] && avcodec_send_packet(contexts[k], packet) >= 0) {
+            take(k);
+        }
+        av_packet_unref(packet);
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (contexts[k]) {
+            avcodec_send_packet(contexts[k], nullptr);
+            take(k);
+            avcodec_free_context(&contexts[k]);
+        }
+    }
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    avformat_close_input(&f);
+    return report;
 }
 
 void convert(const fs::path& input, const fs::path& output, const std::string& ext, const I18n& i18n) {
@@ -679,6 +860,49 @@ int main(int argc, char** argv) {
                   "converter re-encode keeps tags and cover");
         }
     }
+        // تحويل فيديو متغيّر الإيقاع وصوته متأخر: كل إطار في موعده والصوت في مكانه
+        {
+            const fs::path vfr = dir / "vfr_late_audio.mkv";
+            writeVfrVideo(vfr);
+            for (const std::string ext : {".avi", ".webm", ".mp4"}) {
+                converter::Job job;
+                job.input = vfr;
+                job.output = dir / ("vfr_converted" + ext);
+                job.extension = ext;
+                job.video = true;
+                job.videoBitrate = 2000000;
+                converter::convertFile(job, {}, cancel, i18n);
+                const auto report = inspectSync(job.output, {2.1, 4.9, 7.1, 9.5});
+                // الإطار المعروض عند 2.1 رقمه 10، وعند 4.9 رقمه 24، وعند 7.1 رقمه 77، وعند 9.5 رقمه 137
+                const auto frameNear = [&](double moment, int expected) {
+                    const auto found = report.lumaAt.find(moment);
+                    const int value = found == report.lumaAt.end() ? -1 : found->second;
+                    check(std::abs(value - expected) <= 4,
+                          "vfr " + ext + " frame at " + std::to_string(moment) + " luma " + std::to_string(value) +
+                              " expected " + std::to_string(expected));
+                };
+                frameNear(2.1, 16 + 10);
+                frameNear(4.9, 16 + 24);
+                frameNear(7.1, 16 + 77);
+                frameNear(9.5, 16 + 137);
+                check(approx(report.audioOnset, 1.0, 0.1), "late audio stays late " + ext + ": " + std::to_string(report.audioOnset));
+                check(approx(report.videoEnd, 9.96, 0.2), "vfr video length " + ext + ": " + std::to_string(report.videoEnd));
+            }
+            // حجم مخصص: بكسل مربع
+            converter::Job job;
+            job.input = vfr;
+            job.output = dir / "vfr_scaled.mp4";
+            job.extension = ".mp4";
+            job.video = true;
+            job.width = 640;
+            job.height = 360;
+            converter::convertFile(job, {}, cancel, i18n);
+            const auto report = inspectSync(job.output, {7.1});
+            check(report.width == 640 && report.height == 360, "custom size 640x360");
+            check(report.sar.num == report.sar.den || report.sar.num == 0, "custom size square pixels " +
+                                                       std::to_string(report.sar.num) + ":" + std::to_string(report.sar.den));
+            check(std::abs((report.lumaAt.count(7.1) ? report.lumaAt.at(7.1) : -100) - (16 + 77)) <= 4, "scaled frame in place");
+        }
     } catch (const std::exception& error) {
         std::cout << "EXCEPTION " << error.what() << std::endl;
         ++failures;

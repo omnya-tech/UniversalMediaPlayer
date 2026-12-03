@@ -33,6 +33,7 @@ public:
 private:
     void buildUi();
     void refreshFileInfo();
+    void showFileInfo(const ump::converter::MediaInfo& info);
     bool videoMode() const;
     std::string targetExtension() const;
     std::string currentVideoCodec() const;
@@ -59,6 +60,8 @@ private:
     std::unique_ptr<ump::converter::BatchConverter> converter_;
     bool converting_ = false;
     int lastAnnouncedPercent_ = -1;
+    // رقم آخر طلب لمعلومات الملف: نتيجة طلب أقدم وصلت متأخرة تُهمل
+    unsigned infoRequest_ = 0;
     std::vector<long long> bitrateValues_;
     std::vector<int> sampleRateValues_;
 

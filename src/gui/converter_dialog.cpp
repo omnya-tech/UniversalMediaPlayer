@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <thread>
 
 #include "gui/button_icons.h"
 #include "app/output_folders.h"
@@ -412,18 +413,41 @@ void ConverterFrame::refreshFileInfo() {
     } else if (!inputPaths_.empty()) {
         path = inputPaths_.front();
     } else {
+        ++infoRequest_;
         fileInfo_->SetLabel(wxU8(i18n_.t("converter_file_info_none")));
         scroller_->Layout();
         return;
     }
-    ump::converter::MediaInfo info;
-    try {
-        info = ump::converter::probe(ump::paths::pathFromUtf8(path), i18n_);
-    } catch (const std::exception& error) {
-        fileInfo_->SetLabel(wxU8(i18n_.format("converter_file_info_error", {{"error", error.what()}})));
-        scroller_->Layout();
-        return;
-    }
+    // القراءة في خيط: ملف على الشبكة أو قرص بطيء لا يجمّد النافذة
+    const unsigned request = ++infoRequest_;
+    const auto alive = alive_;
+    const ump::I18n& i18n = i18n_;
+    std::thread([this, alive, request, path, &i18n] {
+        ump::converter::MediaInfo info;
+        std::string failure;
+        try {
+            info = ump::converter::probe(ump::paths::pathFromUtf8(path), i18n);
+        } catch (const std::exception& error) {
+            failure = error.what();
+        }
+        if (!wxTheApp) {
+            return;
+        }
+        wxTheApp->CallAfter([this, alive, request, info, failure] {
+            if (!*alive || request != infoRequest_) {
+                return;
+            }
+            if (!failure.empty()) {
+                fileInfo_->SetLabel(wxU8(i18n_.format("converter_file_info_error", {{"error", failure}})));
+                scroller_->Layout();
+                return;
+            }
+            showFileInfo(info);
+        });
+    }).detach();
+}
+
+void ConverterFrame::showFileInfo(const ump::converter::MediaInfo& info) {
     const std::string na = i18n_.t("converter_file_info_not_available");
     const auto orNa = [&](const std::string& value) { return value.empty() ? na : value; };
     std::vector<std::string> lines{i18n_.format(
@@ -813,6 +837,8 @@ void ConverterFrame::onClose(wxCloseEvent& event) {
     *alive_ = false;
     if (converter_) {
         converter_->cancel();
+        // انتظار انتهاء الخيط خارج النافذة: تُغلق فورًا ولا تتجمد
+        std::thread([converter = std::move(converter_)]() mutable { converter.reset(); }).detach();
     }
     Destroy();
 }

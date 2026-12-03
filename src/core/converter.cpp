@@ -434,7 +434,6 @@ void transcode(const Job& job, const std::string& container, const std::string& 
     Encoder video;
     SwsContext* scaler = nullptr;
     AVRational frameRate{25, 1};
-    bool resampleFrames = false;
     if (videoIndex >= 0) {
         const AVStream* source = input->streams[videoIndex];
         const AVCodec* decoder = avcodec_find_decoder(source->codecpar->codec_id);
@@ -450,16 +449,18 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         }
         if (job.frameRate > 0) {
             frameRate = av_d2q(job.frameRate, 1001);
-            resampleFrames = true;
         } else if (source->avg_frame_rate.num > 0 && source->avg_frame_rate.den > 0) {
             frameRate = source->avg_frame_rate;
+            // بعض الملفات تعلن إيقاعًا بالمئات خطأً، والإطارات توضع بطوابعها فيتكرر أغلبها
+            if (av_q2d(frameRate) > 120) {
+                frameRate = AVRational{30, 1};
+            }
         }
         const std::string encoderName = encoder->name;
         if (job.frameRate <= 0 && (encoderName == "mpeg1video" || encoderName == "mpeg2video" || container == "mxf")) {
             const AVRational standard = standardRate(frameRate);
             if (std::abs(av_q2d(standard) - av_q2d(frameRate)) > 0.01) {
                 frameRate = standard;
-                resampleFrames = true;
             }
         }
         video.context.reset(avcodec_alloc_context3(encoder));
@@ -481,7 +482,10 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         context->pix_fmt = format;
         context->time_base = av_inv_q(frameRate);
         context->framerate = frameRate;
-        context->sample_aspect_ratio = videoDecoder->sample_aspect_ratio;
+        // بحجم مخصص تُعرض الصورة بالحجم المختار نفسه، فبكسلها مربع؛ وبلا تغيير
+        // الحجم تبقى نسبة الأصل
+        context->sample_aspect_ratio =
+            job.width > 0 || job.height > 0 ? AVRational{1, 1} : videoDecoder->sample_aspect_ratio;
         context->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
         context->thread_count = 0;
         if (output->globalHeader()) {
@@ -521,6 +525,7 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         avcodec_parameters_from_context(video.stream->codecpar, context);
         video.stream->time_base = context->time_base;
         video.stream->avg_frame_rate = frameRate;
+        video.stream->sample_aspect_ratio = context->sample_aspect_ratio;
     }
 
     // ---- الصوت
@@ -622,9 +627,34 @@ void transcode(const Job& job, const std::string& container, const std::string& 
     const double total = durationOf(input.get());
     long long videoIndexOut = 0;
     double nextVideoTime = 0;
-    double firstVideoTime = -1;
     double firstAudioTime = -1;
     long long audioSamples = 0;
+    // بداية مشتركة للصوت والصورة: ما بدأ منهما متأخرًا يُسبق بصمت أو بتكرار
+    // أول إطار، فيبقيان متزامنين كما في الأصل
+    double origin = -1;
+    for (const int index : {videoIndex, audioIndex}) {
+        if (index >= 0 && input->streams[index]->start_time != AV_NOPTS_VALUE) {
+            const double start = input->streams[index]->start_time * av_q2d(input->streams[index]->time_base);
+            origin = origin < 0 ? start : std::min(origin, start);
+        }
+    }
+    const auto timeOf = [&](const AVFrame* decoded, int index) {
+        const long long stamp = decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp
+                                                                                 : decoded->pts;
+        if (stamp == AV_NOPTS_VALUE) {
+            return -1.0;
+        }
+        const double time = stamp * av_q2d(input->streams[index]->time_base);
+        if (origin < 0) {
+            origin = time;
+        }
+        return time - origin;
+    };
+    // فجوة أطول من هذا في الطوابع خلل في الملف، لا تُملأ
+    constexpr double kMaxGapSeconds = 60.0;
+    AVSampleFormat resamplerFormat = audioDecoder ? audioDecoder->sample_fmt : AV_SAMPLE_FMT_NONE;
+    int resamplerRate = audioDecoder ? audioDecoder->sample_rate : 0;
+    int resamplerChannels = audioDecoder ? audioDecoder->ch_layout.nb_channels : 0;
     const int frameSize = audio.context && audio.context->frame_size > 0 &&
                                   !(audio.context->codec->capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE)
                               ? audio.context->frame_size
@@ -648,12 +678,14 @@ void transcode(const Job& job, const std::string& container, const std::string& 
 
     const auto encodeVideo = [&](AVFrame* decoded) {
         auto* context = video.context.get();
-        if (!scaler || scaled->width != context->width) {
-            sws_freeContext(scaler);
-            scaler = sws_getContext(decoded->width, decoded->height, static_cast<AVPixelFormat>(decoded->format),
-                                    context->width, context->height, context->pix_fmt, SWS_BICUBIC, nullptr, nullptr,
-                                    nullptr);
-            av_frame_unref(scaled);
+        // المحوِّل يتجدد إذا تغيّر حجم الأصل أو صيغته في منتصف الملف
+        scaler = sws_getCachedContext(scaler, decoded->width, decoded->height,
+                                      static_cast<AVPixelFormat>(decoded->format), context->width, context->height,
+                                      context->pix_fmt, SWS_BICUBIC, nullptr, nullptr, nullptr);
+        if (!scaler) {
+            return;
+        }
+        if (!scaled->buf[0]) {
             scaled->format = context->pix_fmt;
             scaled->width = context->width;
             scaled->height = context->height;
@@ -661,31 +693,28 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         }
         av_frame_make_writable(scaled);
         sws_scale(scaler, decoded->data, decoded->linesize, 0, decoded->height, scaled->data, scaled->linesize);
-        const AVRational base = input->streams[videoIndex]->time_base;
-        const long long stamp = decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp
-                                                                                 : decoded->pts;
-        double time = stamp != AV_NOPTS_VALUE ? stamp * av_q2d(base) : -1;
-        if (time >= 0 && firstVideoTime < 0) {
-            firstVideoTime = time;
-        }
-        const double normalized = time >= 0 && firstVideoTime >= 0 ? time - firstVideoTime : -1;
-        if (resampleFrames) {
-            if (normalized < 0) {
-                return;
-            }
-            const double interval = 1.0 / av_q2d(frameRate);
-            while (normalized >= nextVideoTime) {
-                scaled->pts = videoIndexOut++;
-                drain(video, *output, scaled);
-                nextVideoTime += interval;
-            }
-        } else {
-            // طابع متسلسل بإيقاع الفيديو
+        const double interval = 1.0 / av_q2d(frameRate);
+        const double time = timeOf(decoded, videoIndex);
+        if (time < 0 && decoded->best_effort_timestamp == AV_NOPTS_VALUE && decoded->pts == AV_NOPTS_VALUE) {
+            // بلا طابع: في الموضع التالي
             scaled->pts = videoIndexOut++;
             drain(video, *output, scaled);
+            nextVideoTime += interval;
+            return;
         }
-        if (progress && total > 0 && normalized >= 0) {
-            progress(std::clamp(normalized / total, 0.0, 1.0));
+        if (time - nextVideoTime > kMaxGapSeconds) {
+            nextVideoTime = time;
+            videoIndexOut = std::max(videoIndexOut, static_cast<long long>(std::llround(time / interval)));
+        }
+        // كل إطار يقع في موعده بإيقاع ثابت: المتأخر يُكرَّر ما قبله والمزدحم
+        // يُسقط، فلا ينزاح الفيديو متغيّر الإيقاع عن الصوت
+        while (time >= nextVideoTime - interval / 2) {
+            scaled->pts = videoIndexOut++;
+            drain(video, *output, scaled);
+            nextVideoTime += interval;
+        }
+        if (progress && total > 0 && time >= 0) {
+            progress(std::clamp(time / total, 0.0, 1.0));
         }
     };
 
@@ -709,12 +738,39 @@ void transcode(const Job& job, const std::string& container, const std::string& 
 
     const auto encodeAudio = [&](AVFrame* decoded) {
         auto* context = audio.context.get();
-        const AVRational base = input->streams[audioIndex]->time_base;
-        const long long stamp = decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp
-                                                                                 : decoded->pts;
-        const double time = stamp != AV_NOPTS_VALUE ? stamp * av_q2d(base) : -1;
+        const double time = timeOf(decoded, audioIndex);
         if (time >= 0 && firstAudioTime < 0) {
             firstAudioTime = time;
+            // الصوت يبدأ بعد الصورة في الأصل: صمت بطول الفرق
+            if (time > 0.01 && time <= kMaxGapSeconds && videoIndex >= 0) {
+                const int silence = static_cast<int>(std::llround(time * context->sample_rate));
+                uint8_t** gap = nullptr;
+                if (av_samples_alloc_array_and_samples(&gap, nullptr, context->ch_layout.nb_channels, silence,
+                                                       context->sample_fmt, 0) >= 0) {
+                    av_samples_set_silence(gap, 0, silence, context->ch_layout.nb_channels, context->sample_fmt);
+                    av_audio_fifo_write(fifo, reinterpret_cast<void**>(gap), silence);
+                    av_freep(&gap[0]);
+                    av_freep(&gap);
+                }
+            }
+        }
+        // صيغة الصوت تغيّرت في منتصف الملف (معدل أو قنوات): محوِّل جديد
+        if (decoded->format != resamplerFormat || decoded->sample_rate != resamplerRate ||
+            decoded->ch_layout.nb_channels != resamplerChannels) {
+            SwrContext* fresh = nullptr;
+            if (swr_alloc_set_opts2(&fresh, &context->ch_layout, context->sample_fmt, context->sample_rate,
+                                    &decoded->ch_layout, static_cast<AVSampleFormat>(decoded->format),
+                                    decoded->sample_rate, 0, nullptr) >= 0 &&
+                swr_init(fresh) >= 0) {
+                swr_free(&resampler);
+                resampler = fresh;
+                resamplerFormat = static_cast<AVSampleFormat>(decoded->format);
+                resamplerRate = decoded->sample_rate;
+                resamplerChannels = decoded->ch_layout.nb_channels;
+            } else {
+                swr_free(&fresh);
+                return;
+            }
         }
         const int capacity = swr_get_out_samples(resampler, decoded->nb_samples) + 32;
         uint8_t** buffer = nullptr;
@@ -729,7 +785,7 @@ void transcode(const Job& job, const std::string& container, const std::string& 
         av_freep(&buffer);
         pullAudio(false);
         if (progress && total > 0 && videoIndex < 0 && time >= 0) {
-            progress(std::clamp((time - std::max(0.0, firstAudioTime)) / total, 0.0, 1.0));
+            progress(std::clamp(time / total, 0.0, 1.0));
         }
     };
 
