@@ -102,6 +102,27 @@ Say "بناء المثبّت / Compiling the installer"
 if ($LASTEXITCODE -ne 0) { Fail "فشل بناء المثبّت / Installer build failed." }
 $file = Join-Path $root "installer_output\Universal_Media_Player_Setup_$version.exe"
 $size = [math]::Round((Get-Item $file).Length / 1MB, 1)
+
+# update.json: به ينزّل البرنامج التحديث ويثبّته من داخله (core/update_check.cpp).
+# الرابط إلى ملف آخر إصدار باسمه، لا إلى اسم الوسم: يعمل أيًّا كان الوسم
+# (1.6.0 أو v1.6.0). والبصمة والحجم يتأكد بهما البرنامج أن الملف وصل كاملًا وسليمًا.
+Say "كتابة update.json / Writing update.json"
+$name = Split-Path $file -Leaf
+$info = [ordered]@{
+    version = $version
+    full = [ordered]@{
+        url = "https://github.com/omnya-tech/UniversalMediaPlayer/releases/latest/download/$name"
+        sha256 = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        size = (Get-Item $file).Length
+    }
+}
+$infoFile = Join-Path $root "installer_output\update.json"
+[IO.File]::WriteAllText($infoFile, ($info | ConvertTo-Json -Depth 4) + "`n", (New-Object System.Text.UTF8Encoding $false))
+
 Say ""
 Say "تم / Done:"
 Say "  $file  ($size MB)"
+Say "  $infoFile"
+Say ""
+Say "ارفع الملفين معًا في الإصدار على GitHub، بلا ملف .exe آخر، وإصدارًا عاديًا لا مسودة ولا تجريبيًا."
+Say "Upload both files to the GitHub release, with no other .exe, as a normal release (not a draft or pre-release)."
