@@ -139,8 +139,14 @@ std::pair<int, std::string> runSchtasks(const std::wstring& arguments) {
     startup.hStdOutput = writePipe;
     startup.hStdError = writePipe;
     PROCESS_INFORMATION process{};
-    std::wstring command = L"schtasks.exe " + arguments;
-    const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+    const std::wstring tool = paths::systemTool(L"schtasks.exe").wstring();
+    if (tool.empty()) {
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        return {-1, {}};
+    }
+    std::wstring command = L"\"" + tool + L"\" " + arguments;
+    const BOOL started = CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
                                         nullptr, &startup, &process);
     CloseHandle(writePipe);
     if (!started) {

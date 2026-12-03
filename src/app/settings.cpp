@@ -158,9 +158,17 @@ bool Settings::save() {
         }
     }
 
-    if (!MoveFileExW(temporary.c_str(), path_.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        logging::error("تعذّر استبدال settings.json");
+    // نسخة ثانية تقلع تقرأ الملف لحظةً فيرفض ويندوز استبداله: محاولات قصيرة
+    bool replaced = false;
+    for (int attempt = 0; attempt < 5 && !replaced; ++attempt) {
+        if (attempt > 0) {
+            Sleep(40);
+        }
+        replaced = MoveFileExW(temporary.c_str(), path_.c_str(),
+                               MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    }
+    if (!replaced) {
+        logging::error("تعذّر استبدال settings.json، رمز " + std::to_string(GetLastError()));
         std::filesystem::remove(temporary, error);
         return false;
     }

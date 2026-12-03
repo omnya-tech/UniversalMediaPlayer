@@ -61,6 +61,15 @@ std::filesystem::path exeDir() {
     return std::filesystem::path(buffer).parent_path();
 }
 
+std::filesystem::path systemTool(const wchar_t* name) {
+    wchar_t folder[MAX_PATH] = {};
+    const UINT length = GetSystemDirectoryW(folder, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return {};
+    }
+    return std::filesystem::path(folder) / name;
+}
+
 std::string toUtf8(const std::wstring& text) {
     if (text.empty()) {
         return {};

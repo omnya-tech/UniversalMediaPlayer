@@ -18,6 +18,7 @@
 #include "app/paths.h"
 #include "app/settings.h"
 #include "core/engine.h"
+#include "core/formats.h"
 #include "core/radio_schedule.h"
 #include "gui/converter_dialog.h"
 #include "gui/main_window.h"
@@ -203,11 +204,19 @@ bool UmpApp::OnInit() {
             // ويندوز فتح البرنامج لموعد تسجيل (core/radio_schedule)
             message.command = "SCHEDULED";
         } else {
+            std::string link;
             for (const auto& argument : args) {
                 const std::string path = existing(argument);
                 if (!path.empty()) {
                     message.paths.push_back(path);
+                } else if (link.empty() && ump::formats::isStreamUrl(trimArgument(argument))) {
+                    link = trimArgument(argument);
                 }
+            }
+            // رابط بث (من اختصار أو برنامج آخر) يُفتح لو لم يأتِ معه ملف؛ عدة
+            // ملفات تذهب إلى المحوّل، والروابط لا تُحوَّل
+            if (message.paths.empty() && !link.empty()) {
+                message.paths.push_back(link);
             }
             message.command = message.paths.size() > 1 ? "OPEN_MULTI" : "OPEN";
         }

@@ -5,8 +5,10 @@
 #include <sddl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -23,6 +25,7 @@ constexpr int kConnectAttempts = 50;      // 10 ثوانٍ: إقلاع بارد 
 constexpr int kConnectDelayMs = 200;
 constexpr int kReadTimeoutSeconds = 5;
 constexpr DWORD kPipeBufferBytes = 64 * 1024;
+constexpr std::size_t kMaxReaders = 16;   // أوامر تُقرأ في وقت واحد
 
 std::string g_token;
 std::mutex g_tokenMutex;
@@ -275,6 +278,39 @@ bool awaitIo(HANDLE pipe, OVERLAPPED& overlapped, HANDLE stopEvent, DWORD timeou
     return GetOverlappedResult(pipe, &overlapped, &transferred, FALSE) != 0;
 }
 
+// يقرأ ما أرسلته نسخة متصلة حتى تغلق طرفها، في حدود المهلة والحجم، ثم يغلق القناة.
+std::string readClient(HANDLE pipe, HANDLE stopEvent, const std::atomic<bool>& running) {
+    std::string data;
+    OVERLAPPED overlapped{};
+    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (overlapped.hEvent) {
+        std::vector<char> buffer(65536);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kReadTimeoutSeconds);
+        while (running && data.size() <= 32 * 1024 * 1024) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now()).count();
+            if (left <= 0) {
+                break;
+            }
+            ResetEvent(overlapped.hEvent);
+            DWORD transferred = 0;
+            bool done = ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &overlapped) != 0;
+            if (done || GetLastError() == ERROR_IO_PENDING) {
+                done = awaitIo(pipe, overlapped, stopEvent, static_cast<DWORD>(left), transferred);
+            }
+            // انتهى بإغلاق المرسل طرفه (ERROR_BROKEN_PIPE) أو بمهلة أو خطأ
+            if (!done || transferred == 0) {
+                break;
+            }
+            data.append(buffer.data(), transferred);
+        }
+        CloseHandle(overlapped.hEvent);
+    }
+    DisconnectNamedPipe(pipe);
+    CloseHandle(pipe);
+    return data;
+}
+
 }  // namespace
 
 bool Server::start(Handler handler, std::string* error) {
@@ -302,6 +338,11 @@ bool Server::start(Handler handler, std::string* error) {
 }
 
 void Server::run() {
+    struct Reader {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> finished;
+    };
+    std::vector<Reader> readers;
     const HANDLE stopEvent = static_cast<HANDLE>(stopEvent_);
     HANDLE pipe = static_cast<HANDLE>(pipe_);
     pipe_ = nullptr;
@@ -337,49 +378,55 @@ void Server::run() {
                 connected = awaitIo(pipe, overlapped, stopEvent, INFINITE, transferred);
             }
         }
-        std::string data;
-        if (connected && running_) {
-            char buffer[65536];
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kReadTimeoutSeconds);
-            while (running_ && data.size() <= 32 * 1024 * 1024) {
-                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()).count();
-                if (left <= 0) {
-                    break;
-                }
-                ResetEvent(overlapped.hEvent);
-                transferred = 0;
-                bool done = ReadFile(pipe, buffer, sizeof(buffer), nullptr, &overlapped) != 0;
-                if (done || GetLastError() == ERROR_IO_PENDING) {
-                    done = awaitIo(pipe, overlapped, stopEvent, static_cast<DWORD>(left), transferred);
-                }
-                // انتهى بإغلاق المرسل طرفه (ERROR_BROKEN_PIPE) أو بمهلة أو خطأ
-                if (!done || transferred == 0) {
-                    break;
-                }
-                data.append(buffer, transferred);
+        if (!connected || !running_) {
+            DisconnectNamedPipe(pipe);
+            CloseHandle(pipe);
+            pipe = INVALID_HANDLE_VALUE;
+            continue;
+        }
+        // كل نسخة متصلة تُقرأ في خيطها، وتُنشأ فورًا قناة للأمر التالي: نسخة
+        // بطيئة أو معلّقة لا تؤخر غيرها.
+        std::erase_if(readers, [](Reader& reader) {
+            if (!*reader.finished) {
+                return false;
             }
+            reader.thread.join();
+            return true;
+        });
+        if (readers.size() >= kMaxReaders) {
+            // حد احتياطي: لا يتصل إلا المستخدم نفسه، فهذا لا يحدث عادةً
+            logging::warning("IPC: اتصالات كثيرة في وقت واحد، يُرفض هذا");
+            DisconnectNamedPipe(pipe);
+            CloseHandle(pipe);
+            pipe = INVALID_HANDLE_VALUE;
+            continue;
         }
-        // القناة نفسها لا تستقبل غيره: تُغلق وتُنشأ أخرى للأمر التالي
-        DisconnectNamedPipe(pipe);
-        CloseHandle(pipe);
+        auto finished = std::make_shared<std::atomic<bool>>(false);
+        std::thread thread([this, client = pipe, stopEvent, finished] {
+            const std::string data = readClient(client, stopEvent, running_);
+            if (!data.empty() && handler_ && running_) {
+                Message message = parsePayload(data, token());
+                if (message.command.empty()) {
+                    logging::warning("IPC: رسالة بلا الرمز الصحيح، تُجاهَل");
+                } else {
+                    try {
+                        handler_(std::move(message));
+                    } catch (const std::exception& exception) {
+                        logging::error(std::string("IPC handler: ") + exception.what());
+                    }
+                }
+            }
+            *finished = true;
+        });
+        readers.push_back({std::move(thread), std::move(finished)});
         pipe = INVALID_HANDLE_VALUE;
-        if (data.empty() || !handler_ || !running_) {
-            continue;
-        }
-        Message message = parsePayload(data, token());
-        if (message.command.empty()) {
-            logging::warning("IPC: رسالة بلا الرمز الصحيح، تُجاهَل");
-            continue;
-        }
-        try {
-            handler_(std::move(message));
-        } catch (const std::exception& exception) {
-            logging::error(std::string("IPC handler: ") + exception.what());
-        }
     }
     if (pipe != INVALID_HANDLE_VALUE) {
         CloseHandle(pipe);
+    }
+    // stopEvent مُطلق: كل قارئ يخرج من انتظاره فورًا
+    for (auto& reader : readers) {
+        reader.thread.join();
     }
     CloseHandle(overlapped.hEvent);
 }
