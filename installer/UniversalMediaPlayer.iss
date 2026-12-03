@@ -54,12 +54,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 arabic.AppName=مشغل الوسائط الشامل
-arabic.AppDesc=مشغل وسائط متاح وسهل الاستخدام لقارئات الشاشة
+arabic.AppDesc=مشغل وسائط سهل الاستخدام مع قارئات الشاشة
 arabic.MenuPlay=تشغيل بواسطة مشغل الوسائط الشامل
 arabic.MenuConvert=تحويل بواسطة مشغل الوسائط الشامل
 arabic.MenuConvertDir=تحويل المجلد بواسطة مشغل الوسائط الشامل
 arabic.MediaFileDesc=ملف وسائط (مشغل الوسائط الشامل)
-arabic.WarmingUp=جاري تجهيز محرك التشغيل لأول استخدام...
+arabic.WarmingUp=جارٍ تجهيز محرك التشغيل لأول استخدام...
 arabic.DeleteUserData=هل تريد حذف إعداداتك أيضًا؟%n%nيشمل ذلك العلامات المرجعية، ومواضع الاستئناف، والسرعة المحفوظة لكل ملف، والسجل.%n%nاختر «لا» إن كنت ستثبّت البرنامج مرة أخرى، فتجد كل شيء كما تركته.
 
 english.AppName=Universal Media Player
