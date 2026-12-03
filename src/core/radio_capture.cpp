@@ -34,6 +34,11 @@ constexpr int kReadTimeoutSeconds = 30;
 constexpr int kMaxBackoffSeconds = 60;
 constexpr int kIoBufferSize = 32768;
 
+// بث لا يُحفظ بهذه الطريقة أصلًا (HLS): إعادة المحاولة لن تغيّر شيئًا
+struct UnsupportedStream : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 double now() {
     return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -469,7 +474,7 @@ std::shared_ptr<http::Stream> StreamCapture::State::connect(std::string url, std
             text.append(buffer, static_cast<std::size_t>(got));
         }
         if (text.find("#EXT-X-") != std::string::npos) {
-            throw std::runtime_error("HLS streams are not captured");
+            throw UnsupportedStream("HLS streams are not captured");
         }
         url = playlistTarget(text);
         if (url.empty()) {
@@ -626,6 +631,9 @@ void StreamCapture::State::run() {
         bool wrote = false;
         try {
             wrote = captureOnce();
+        } catch (const UnsupportedStream& error) {
+            logging::warning("حفظ البث (" + url + "): " + error.what());
+            break;
         } catch (const std::exception& error) {
             logging::warning("حفظ البث (" + url + "): " + error.what());
         }
